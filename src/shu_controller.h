@@ -39,6 +39,7 @@ public:
         lastCurY_ = y;
         idleTimer_ = 0.0f;
         chaseTime_ = 0.0f;
+        dragHoldTimer_ = 0.0f;
         turnDirLock_ = 0;
         sleepStage_ = SleepStage::Awake;
         currentPose = ShuPose::rest();
@@ -127,55 +128,65 @@ public:
             idleTimer_ = 0.0f;
         }
 
-        // Cursor chasing kinematics with real physical inertia, mid-flight reversal braking, & directional turbo!
+        // C1-continuous cursor chasing kinematics:
+        // ZERO discontinuity at stopRadius -> slow drags glide smoothly at exact hand speed,
+        // while fast far whips build directional Turbo Boost with inertial SkidBrake turnarounds!
         float stopRadius = 56.0f * dpiScale;
         float toX = in.cursorX - posX;
         float toY = in.cursorY - posY;
         float dist = std::hypot(toX, toY);
         float invDpi = 1.0f / std::max(dpiScale, 0.5f);
+        float excess = std::max(0.0f, dist - stopRadius); // 0 right at stopRadius (smooth C1 ramp!)
+
+        // Smooth drag-hold latch: prevents DragPush <-> Idle flicker during ultra-slow 1px/frame dragging!
+        if (in.leftDown) {
+            if (cDist > 0.5f || excess > 2.0f * dpiScale) {
+                dragHoldTimer_ = 0.28f;
+            } else {
+                dragHoldTimer_ = std::max(0.0f, dragHoldTimer_ - dt);
+            }
+        } else {
+            dragHoldTimer_ = 0.0f;
+        }
 
         bool moving = false;
         bool zooming = false;
         bool skidding = false;
         float skidIntensity = 0.0f;
 
-        if (dist > stopRadius * 1.12f) {
+        if (excess > 0.5f * dpiScale) {
             wakeIfSleeping();
             idleTimer_ = 0.0f;
-            float nx = toX / dist;
-            float ny = toY / dist;
-            float targetDist = dist - stopRadius * 0.85f;
+            float nx = toX / std::max(dist, 1e-4f);
+            float ny = toY / std::max(dist, 1e-4f);
 
             float curSpdPx = std::hypot(velX, velY);
-            float curSpd = curSpdPx * invDpi; // logical px/s
+            float curSpd = curSpdPx * invDpi;
 
-            // Alignment between current travel velocity and new target direction (+1 = straight, -1 = U-turn)
             float align = 1.0f;
             if (curSpd > 55.0f) {
                 align = (velX * nx + velY * ny) / curSpdPx;
             }
 
             if (speedMode == SpeedMode::Turbo) {
-                // Turbo charge ONLY builds while aligned with target; sharp turns/reversals bleed or reset turbo!
-                if (align > 0.72f) {
-                    // Only build turbo once moving forward smoothly (not still sliding backward!)
-                    float buildRate = (curSpd > 140.0f) ? 1.0f : 0.45f;
+                // Only build turbo when genuinely chasing across distance (keeps slow drags calm & smooth!)
+                if (align > 0.72f && excess > 65.0f * dpiScale) {
+                    float buildRate = (curSpd > 160.0f) ? 1.0f : 0.55f;
                     chaseTime_ = std::min(chaseTime_ + dt * buildRate, 2.2f);
                 } else if (align > 0.20f) {
                     chaseTime_ = std::max(0.0f, chaseTime_ - dt * 2.4f);
                 } else {
-                    // Reversed direction mid-dash -> drop turbo immediately so it slows down & re-accelerates from trot!
                     chaseTime_ = (align < -0.15f) ? 0.0f : std::max(0.0f, chaseTime_ - dt * 7.5f);
                 }
 
                 float turbo01 = smoothstep(0.24f, 1.35f, chaseTime_);
                 float turboCap = lerpf(380.0f, 2250.0f, turbo01 * turbo01) * dpiScale;
-                // Smooth physics stopping distance curve: v_stop = sqrt(2 * decel * dist) prevents overshoot!
-                float maxBrakeSpeed = std::sqrt(2.0f * (3400.0f * dpiScale) * std::max(targetDist, 0.0f));
-                float desiredSpeed = std::min(turboCap, std::min(maxBrakeSpeed, targetDist * 7.5f));
+                // Continuous from 0 at excess==0: locks effortlessly to any slow drag speed (e.g. 30-120 px/s)!
+                float gentleGain = lerpf(5.0f, 7.8f, turbo01);
+                float maxBrakeSpeed = std::sqrt(2.0f * (3400.0f * dpiScale) * excess);
+                float desiredSpeed = std::min(turboCap, std::min(maxBrakeSpeed, excess * gentleGain));
 
                 if (curSpd > 210.0f && align < 0.20f) {
-                    // TRUE INERTIA SKID-BRAKE: decelerate existing momentum smoothly, then turn & re-accelerate!
                     skidding = true;
                     skidIntensity = clampf((curSpd - 180.0f) / 700.0f, 0.3f, 1.0f);
                     float brakeDecel = (3400.0f + curSpd * 1.4f) * dpiScale;
@@ -188,12 +199,10 @@ public:
                         velX = 0.0f;
                         velY = 0.0f;
                     }
-                    // Gentle steering tug toward the new direction while braking
                     float steer = 950.0f * dpiScale * dt;
                     velX += nx * steer;
                     velY += ny * steer;
                 } else {
-                    // Bounded forward acceleration & smooth steering (never teleports instantaneously to max speed!)
                     float tvx = nx * desiredSpeed;
                     float tvy = ny * desiredSpeed;
                     float dvx = tvx - velX;
@@ -214,10 +223,9 @@ public:
                     }
                 }
             } else {
-                // Classic Normal speed mode with gentle natural inertia
                 chaseTime_ = 0.0f;
-                float maxSpeed = (dist > 280.0f * dpiScale ? 740.0f : 360.0f) * dpiScale;
-                float desiredSpeed = std::min(maxSpeed, targetDist * 4.6f);
+                float maxSpeed = (excess > 220.0f * dpiScale ? 740.0f : 360.0f) * dpiScale;
+                float desiredSpeed = std::min(maxSpeed, excess * 4.8f);
                 float tvx = nx * desiredSpeed;
                 float tvy = ny * desiredSpeed;
                 float dvx = tvx - velX;
@@ -242,24 +250,21 @@ public:
             posY += velY * dt;
 
             float spd = std::hypot(velX, velY) * invDpi;
-            moving = (spd > 28.0f);
-            // Zoomie rainbow dash ONLY when actually fast AND moving aligned (NEVER while braking/reversing!)
+            moving = (spd > 14.0f);
             zooming = !skidding && (speedMode == SpeedMode::Turbo
                 ? (spd > 520.0f && chaseTime_ > 0.36f && align > 0.55f)
                 : (spd > 440.0f && align > 0.55f));
             if (spd > peakMoveSpeed_) peakMoveSpeed_ = spd;
 
-            // Monotonic, wobble-free yaw steering:
-            // 1. NEVER revert to dying residual velocity when braking/reversing (align <= 0.65 -> track target (nx, ny)!)
-            // 2. Lock turn sign on near-180 deg U-turns (preferring cute front-facing pivot through yaw=0) to eliminate ±PI branch jitter!
-            if (spd > 15.0f || dist > stopRadius * 1.12f) {
+            // Smooth continuous yaw (blend front-gaze offset seamlessly out as speed rises -> zero boundary snap!)
+            if (spd > 8.0f || excess > 2.0f * dpiScale) {
+                float idleBias = (1.0f - smoothstep(10.0f, 55.0f, spd)) * (1.0f - smoothstep(0.0f, 16.0f * dpiScale, excess));
                 float desiredYaw = (align > 0.68f && spd > 90.0f)
                     ? std::atan2(velX, velY)
-                    : std::atan2(nx, ny);
+                    : std::atan2(toX, toY + 35.0f * dpiScale * idleBias);
                 float diff = wrapAngle(desiredYaw - facingYaw);
 
                 if (turnDirLock_ == 0 && std::fabs(diff) > 2.35f) {
-                    // Near-180° turnaround: consistently pivot through the front (yaw = 0) so face turns cleanly toward user!
                     turnDirLock_ = (facingYaw >= 0.0f) ? -1 : 1;
                 }
                 if (turnDirLock_ != 0) {
@@ -271,28 +276,33 @@ public:
                     }
                 }
 
-                float turnRate = skidding ? 8.5f : 11.5f;
+                float turnRate = skidding ? 8.5f : lerpf(6.0f, 11.5f, smoothstep(10.0f, 120.0f, spd));
                 float step = diff * (1.0f - std::exp(-dt * turnRate));
                 facingYaw = wrapAngle(facingYaw + step);
             }
         } else {
             chaseTime_ = std::max(0.0f, chaseTime_ - dt * 5.0f);
-            // Detect Walk/Run -> Stop transition to play cute BrakeSettle rebound!
-            if (wasMoving_ && peakMoveSpeed_ > 110.0f) {
-                brakeTimer_ = 0.38f;
-                brakeDuration_ = 0.38f;
-                brakeStrength_ = clampf(peakMoveSpeed_ / 450.0f, 0.4f, 1.25f);
-            }
-            peakMoveSpeed_ = 0.0f;
-
             // Smooth inertial stop damping when arriving at cursor
-            float damp = std::exp(-dt * 14.0f);
+            float damp = std::exp(-dt * 12.0f);
             velX *= damp;
             velY *= damp;
             posX += velX * dt;
             posY += velY * dt;
 
-            if (cDist > 4.0f * dpiScale) {
+            float spd = std::hypot(velX, velY) * invDpi;
+            moving = (spd > 18.0f);
+
+            // Only trigger BrakeSettle rebound when stopping from a genuine brisk run (> 300 px/s), never slow drags!
+            if (wasMoving_ && !moving && peakMoveSpeed_ > 300.0f) {
+                brakeTimer_ = 0.38f;
+                brakeDuration_ = 0.38f;
+                brakeStrength_ = clampf(peakMoveSpeed_ / 520.0f, 0.45f, 1.25f);
+                peakMoveSpeed_ = 0.0f;
+            } else if (!moving) {
+                peakMoveSpeed_ = 0.0f;
+            }
+
+            if (cDist > 3.0f * dpiScale || in.leftDown) {
                 if (sleepStage_ != SleepStage::Awake) wakeIfSleeping();
                 idleTimer_ = 0.0f;
             } else if (demoTimer_ <= 0.0f && wakeTimer_ <= 0.0f) {
@@ -302,7 +312,7 @@ public:
             if (sleepStage_ == SleepStage::Awake && dist > 14.0f * dpiScale && demoTimer_ <= 0.0f) {
                 turnDirLock_ = 0;
                 float lookYaw = std::atan2(toX, toY + 35.0f * dpiScale);
-                facingYaw = lerpAngle(facingYaw, lookYaw, 1.0f - std::exp(-dt * 3.5f));
+                facingYaw = lerpAngle(facingYaw, lookYaw, 1.0f - std::exp(-dt * 4.0f));
             }
 
             // Multi-stage natural sleep progression: Awake (0..6.5s) -> Drowsy (2.4s) -> LieDown (1.15s) -> Sleeping!
@@ -375,7 +385,7 @@ public:
             activeClip = ClipId::ScrollRoll;
             blendRate = 16.0f;
             target = clips::evalScrollRoll(1.0f - scrollTimer_ / scrollDuration_, scrollDir_, time_);
-        } else if (in.leftDown && (moving || cDist > 1.5f)) {
+        } else if (in.leftDown && dragHoldTimer_ > 0.0f) {
             activeClip = ClipId::DragPush;
             blendRate = 12.0f;
             target = clips::evalDragPush(time_);
@@ -451,6 +461,7 @@ private:
     float petEnergy_ = 0.0f;
     float idleTimer_ = 0.0f;
     float chaseTime_ = 0.0f;
+    float dragHoldTimer_ = 0.0f;
     int   turnDirLock_ = 0; // -1 or +1 to prevent ±PI branch-cut flip-flop during 180° U-turns
 
     SleepStage sleepStage_ = SleepStage::Awake;
