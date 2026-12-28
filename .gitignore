@@ -1,0 +1,16 @@
+# Reference photos & local private assets
+龙泡泡参考图/
+
+# Build outputs & local user preferences
+build/
+*.exe
+*.obj
+*.pdb
+*.ilk
+preferences.ini
+
+# IDE / OS junk
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
