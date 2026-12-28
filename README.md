@@ -1,4 +1,4 @@
-# 龙泡泡桌面指针 · LongPaopao Cursor (`dev0.3.2`)
+# 龙泡泡桌面指针 · LongPaopao Cursor
 
 一款极低占用的 **Windows 纯原生 C++20 桌面龙泡泡鼠标伴侣**——零 `.NET`、零 `WebView2`、零 GPU 上下文与 **0 MiB 独显显存**，单文件仅约 **320 KB**，双击即用。
 
