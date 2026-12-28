@@ -9,6 +9,7 @@ enum class ClipId : int {
     Idle = 0,
     Walk,
     Run,
+    SkidBrake,   // Leaning back + planting 4 yellow paws when reversing at high speed!
     BrakeSettle, // Soft skid-squash rebound when stopping from walk/run
     Drowsy,      // Heavy blinking, gentle sleepy head nods before lying down
     LieDown,     // Cute wiggle-settle + gradual tuck & flatten into sleep
@@ -120,6 +121,27 @@ inline ShuPose evalWakeUp(float u, float t) {
         p.eyeOpen = smoothstep(0.62f, 0.88f, u);
     }
     p.fxSpark = hop * 0.7f;
+    p.fxPhase = t;
+    return p;
+}
+
+// Mid-chase high-speed reversal skid: leans back, plants stubby yellow paws, braces against inertia!
+inline ShuPose evalSkidBrake(float intensity01, float t) {
+    ShuPose p = ShuPose::rest();
+    float k = clampf(intensity01, 0.25f, 1.0f);
+    p.pitch = 0.20f * k; // Lean back cleanly against momentum (no head-shaking roll jitter!)
+    p.roll = 0.0f;
+    p.squashY = lerpf(1.0f, 0.85f, k);
+    p.stretchXZ = lerpf(1.0f, 1.12f, k);
+    // Dig all 4 yellow paws forward to brake
+    p.footFL = { 0.04f * k, 0.0f, 0.13f * k};
+    p.footFR = {-0.04f * k, 0.0f, 0.13f * k};
+    p.footBL = { 0.03f * k, 0.0f, 0.07f * k};
+    p.footBR = {-0.03f * k, 0.0f, 0.07f * k};
+    p.tailLift = 0.22f * k;
+    p.tailWag = std::sin(t * 14.0f) * 0.12f * k;
+    p.expr = FaceExpr::Pounce;
+    p.eyeOpen = 1.0f;
     p.fxPhase = t;
     return p;
 }
