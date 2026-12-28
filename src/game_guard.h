@@ -7,6 +7,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <cmath>
 #include <cstring>
@@ -81,8 +82,84 @@ public:
         return st;
     }
 
+    // Smart Z-order management: keeps overlay above normal windows & taskbar,
+    // while ALWAYS yielding strictly BELOW visible Windows tray overflow popups,
+    // tooltips, context menus, XAML flyouts, and IME candidate bars!
+    static void syncOverlayZOrder(HWND overlayHwnd, bool forceTopIfClear) {
+        if (!overlayHwnd) return;
+
+        HWND lowestPopup = nullptr;
+        bool overlaySeenBeforePopup = false;
+        bool overlaySeen = false;
+        bool taskbarAboveOverlay = false;
+
+        // Walk ONLY the TOPMOST Z-band from very top downward (typically ~5-15 windows, < 0.02 ms!)
+        for (HWND h = GetTopWindow(nullptr); h != nullptr; h = GetWindow(h, GW_HWNDNEXT)) {
+            LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            if ((ex & WS_EX_TOPMOST) == 0) {
+                break; // Left TOPMOST band
+            }
+            if (h == overlayHwnd) {
+                overlaySeen = true;
+                continue;
+            }
+            if (!IsWindowVisible(h) || isDwmCloaked(h)) continue;
+
+            RECT rc{};
+            if (!GetWindowRect(h, &rc) || (rc.right - rc.left) <= 1 || (rc.bottom - rc.top) <= 1) {
+                continue;
+            }
+
+            wchar_t cls[128]{};
+            if (GetClassNameW(h, cls, 128) <= 0) continue;
+
+            if (isSystemPopupOrMenuClass(cls)) {
+                lowestPopup = h;
+                if (overlaySeen) {
+                    overlaySeenBeforePopup = true;
+                }
+            } else if (!overlaySeen && (wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0)) {
+                taskbarAboveOverlay = true;
+            }
+        }
+
+        constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if (lowestPopup != nullptr) {
+            // If overlay is above ANY visible tray overflow / tooltip / menu / IME, drop it strictly behind lowestPopup!
+            if (overlaySeenBeforePopup || !overlaySeen) {
+                SetWindowPos(overlayHwnd, lowestPopup, 0, 0, 0, 0, flags);
+            }
+        } else if (forceTopIfClear || !overlaySeen || taskbarAboveOverlay) {
+            // No system popup open: keep overlay cleanly above normal apps & taskbar
+            SetWindowPos(overlayHwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+    }
+
 private:
     HCURSOR hIBeam_ = nullptr;
+
+    static bool isDwmCloaked(HWND h) {
+        DWORD cloaked = 0;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+            return cloaked != 0;
+        }
+        return false;
+    }
+
+    static bool isSystemPopupOrMenuClass(const wchar_t* cls) {
+        return wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland") == 0 || // Win11 System Tray Overflow popup
+               wcscmp(cls, L"NotifyIconOverflowWindow") == 0 ||            // Win10 System Tray Overflow popup
+               wcscmp(cls, L"tooltips_class32") == 0 ||                    // System & tray hover tooltips
+               wcscmp(cls, L"#32768") == 0 ||                              // Win32 context / popup menus
+               wcscmp(cls, L"Xaml_WindowedPopupClass") == 0 ||             // Win11 modern XAML menus & popups
+               wcscmp(cls, L"PopupHost") == 0 ||                           // Modern flyout popups
+               wcscmp(cls, L"ControlCenterWindow") == 0 ||                 // Win11 Quick Settings / Notification flyout
+               wcscmp(cls, L"SoPY_Comp") == 0 ||                           // Sogou Pinyin IME candidate popup
+               wcscmp(cls, L"MSCTFIME UI") == 0 ||                         // Windows IME candidate UI
+               wcscmp(cls, L"Microsoft.IME.UIManager.CandidateWindow.Host") == 0 || // Win10/11 MS Pinyin candidates
+               wcsstr(cls, L"Popup") != nullptr ||
+               wcsstr(cls, L"Tooltip") != nullptr;
+    }
 
     static bool isDesktopOrShellClass(const wchar_t* cls) {
         return wcscmp(cls, L"Progman") == 0 ||

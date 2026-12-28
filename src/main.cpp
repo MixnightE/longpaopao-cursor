@@ -32,6 +32,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace {
 
@@ -718,10 +719,10 @@ int main(int argc, char** argv) {
         }
         UpdateLayeredWindow(app.overlayHwnd, nullptr, &ptDst, &szWnd, app.memDC, &ptSrc, 0, &bf, ULW_ALPHA);
 
-        // Re-assert TOPMOST only when newly shown or every 500ms (avoids per-frame DWM Z-order overhead!)
-        if (justShown || std::chrono::duration<double, std::milli>(frameStart - lastTopmostCheck).count() >= 500.0) {
-            SetWindowPos(app.overlayHwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        // Smart Z-order sync (~30 Hz or immediately on show):
+        // yields strictly BELOW tray overflow popups, tooltips, context menus & IME bars!
+        if (justShown || std::chrono::duration<double, std::milli>(frameStart - lastTopmostCheck).count() >= 33.0) {
+            shu::GameGuard::syncOverlayZOrder(app.overlayHwnd, justShown);
             lastTopmostCheck = frameStart;
         }
 

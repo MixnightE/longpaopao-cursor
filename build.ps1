@@ -16,7 +16,7 @@ if (-not (Test-Path $vcvars)) { throw "Visual Studio C++ Build Tools (vcvars64.b
 $src = Join-Path $root 'src\main.cpp'
 $exe = Join-Path $outDir 'ShuBeanCursor.exe'
 $obj = Join-Path $outDir 'main.obj'
-$libs = 'user32.lib gdi32.lib shell32.lib psapi.lib winmm.lib'
+$libs = 'user32.lib gdi32.lib shell32.lib psapi.lib winmm.lib dwmapi.lib'
 
 $cmd = "`"$vcvars`" >nul 2>&1 && cl /nologo /utf-8 /std:c++20 /O2 /Oi /Ot /fp:fast /arch:AVX2 /EHsc /W3 /I`"$root\src`" `"$src`" /Fo`"$obj`" /Fe`"$exe`" /link /SUBSYSTEM:CONSOLE $libs"
 cmd.exe /c $cmd
