@@ -18,6 +18,7 @@
 #endif
 
 #include <windows.h>
+#include <dwmapi.h>
 #include <mmsystem.h>
 #include <shellapi.h>
 #include <psapi.h>
@@ -108,6 +109,11 @@ struct AppState {
     HWND inputHwnd   = nullptr;
     HICON trayIcon   = nullptr;
     NOTIFYICONDATAW nid{};
+    UINT wmTaskbarCreated = 0;
+    bool trayRegistered = false;
+    int  trayRetryStep = 0;
+    std::chrono::steady_clock::time_point nextTrayRetry{};
+    bool captureAffinityApplied = false;
     std::wstring configPath;
 
     HDC     memDC    = nullptr;
@@ -257,21 +263,51 @@ HICON createShuTrayIcon(shu::ShuRenderer& renderer) {
         dst[i * 4 + 2] = rgba[i * 4 + 0];
         dst[i * 4 + 3] = rgba[i * 4 + 3];
     }
-    HBITMAP hMask = CreateBitmap(S, S, 1, 1, nullptr);
+    // Zero-initialized 1bpp AND mask (passing nullptr leaves uninitialized GDI heap bits that can make the icon invisible!)
+    std::vector<uint8_t> maskBits(static_cast<size_t>((S + 7) / 8) * S, 0);
+    HBITMAP hMask = CreateBitmap(S, S, 1, 1, maskBits.data());
     ICONINFO ii{};
     ii.fIcon = TRUE;
     ii.hbmMask = hMask;
     ii.hbmColor = hColor;
     HICON icon = CreateIconIndirect(&ii);
     DeleteObject(hColor);
-    DeleteObject(hMask);
+    if (hMask) DeleteObject(hMask);
     return icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
+}
+
+void ensureTrayIcon(AppState& app, std::chrono::steady_clock::time_point now, bool forceNow) {
+    if (app.trayRegistered || !app.inputHwnd) return;
+    if (!forceNow && now < app.nextTrayRetry) return;
+    if (Shell_NotifyIconW(NIM_ADD, &app.nid)) {
+        app.trayRegistered = true;
+        app.trayRetryStep = 0;
+    } else {
+        static constexpr int kBackoffSec[] = {1, 2, 4, 8, 15};
+        int sec = kBackoffSec[std::min(app.trayRetryStep, 4)];
+        if (app.trayRetryStep < 4) ++app.trayRetryStep;
+        app.nextTrayRetry = now + std::chrono::seconds(sec);
+    }
 }
 
 void applyCaptureAffinity(AppState& app) {
     if (!app.overlayHwnd) return;
+    // Avoid calling SetWindowDisplayAffinity unnecessarily when hideInCapture is disabled at startup!
+    if (!app.cfg.hideInCapture && !app.captureAffinityApplied) return;
     DWORD aff = app.cfg.hideInCapture ? 0x00000011u : 0x00000000u;
     SetWindowDisplayAffinity(app.overlayHwnd, aff);
+    app.captureAffinityApplied = app.cfg.hideInCapture;
+}
+
+void configureOverlayDwm(HWND hwnd) {
+    if (!hwnd) return;
+    // Disable DWM non-client rendering, transitions, and Win11 rounded-corner chrome on pure per-pixel layered popup
+    DWORD ncrp = 1; // DWMNCRP_DISABLED
+    DwmSetWindowAttribute(hwnd, 2 /*DWMWA_NCRENDERING_POLICY*/, &ncrp, sizeof(ncrp));
+    BOOL disableTrans = TRUE;
+    DwmSetWindowAttribute(hwnd, 3 /*DWMWA_TRANSITIONS_FORCEDISABLED*/, &disableTrans, sizeof(disableTrans));
+    DWORD cornerPref = 1; // DWMWCP_DONOTROUND
+    DwmSetWindowAttribute(hwnd, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &cornerPref, sizeof(cornerPref));
 }
 
 void showTrayMenu(AppState& app) {
@@ -340,6 +376,14 @@ void showTrayMenu(AppState& app) {
 LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!g_app) return DefWindowProcW(hwnd, msg, wp, lp);
     auto& app = *g_app;
+
+    // Recover tray icon immediately if Explorer restarts or finishes shell initialization after launch!
+    if (app.wmTaskbarCreated != 0 && msg == app.wmTaskbarCreated) {
+        app.trayRegistered = false;
+        app.trayRetryStep = 0;
+        ensureTrayIcon(app, std::chrono::steady_clock::now(), true);
+        return 0;
+    }
 
     switch (msg) {
         case WM_INPUT: {
@@ -423,6 +467,11 @@ LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 LRESULT CALLBACK overlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        ValidateRect(hwnd, nullptr);
+        return 0;
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -583,14 +632,18 @@ int main(int argc, char** argv) {
     app.configPath = getExeConfigPath();
     loadConfig(app.cfg, app.configPath);
 
+    app.wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+
     WNDCLASSEXW wcIn{};
     wcIn.cbSize = sizeof(wcIn);
     wcIn.lpfnWndProc = inputWndProc;
     wcIn.hInstance = hInst;
     wcIn.lpszClassName = L"ShuBeanInputClass";
     RegisterClassExW(&wcIn);
-    app.inputHwnd = CreateWindowExW(0, wcIn.lpszClassName, L"ShuBeanInput", 0,
-                                    0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
+    // Use a hidden top-level tool window (NOT HWND_MESSAGE!) so broadcast WM_TASKBARCREATED
+    // and SetForegroundWindow for tray popup menus work reliably across all Win10/11 shells!
+    app.inputHwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wcIn.lpszClassName, L"ShuBeanInput",
+                                    WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, hInst, nullptr);
 
     RAWINPUTDEVICE rid{};
     rid.usUsagePage = 0x01;
@@ -609,6 +662,7 @@ int main(int argc, char** argv) {
     DWORD exStyle = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
     app.overlayHwnd = CreateWindowExW(exStyle, wcOv.lpszClassName, L"ShuBeanOverlay", WS_POPUP,
                                       0, 0, 204, 204, nullptr, nullptr, hInst, nullptr);
+    configureOverlayDwm(app.overlayHwnd);
     applyCaptureAffinity(app);
 
     app.trayIcon = createShuTrayIcon(app.renderer);
@@ -619,7 +673,7 @@ int main(int argc, char** argv) {
     app.nid.uCallbackMessage = WM_TRAYICON;
     app.nid.hIcon = app.trayIcon;
     std::swprintf(app.nid.szTip, std::size(app.nid.szTip), L"%ls", L"龙泡泡桌面指针 (黍泡泡 · 双击暂停 / 右键菜单)");
-    Shell_NotifyIconW(NIM_ADD, &app.nid);
+    ensureTrayIcon(app, std::chrono::steady_clock::now(), true);
 
     POINT initPt{};
     GetCursorPos(&initPt);
@@ -648,6 +702,9 @@ int main(int argc, char** argv) {
         auto frameStart = std::chrono::steady_clock::now();
         float dt = std::chrono::duration<float>(frameStart - lastTime).count();
         lastTime = frameStart;
+
+        // Retry tray registration even while paused or game-silenced!
+        ensureTrayIcon(app, frameStart, false);
 
         if (std::chrono::duration<double, std::milli>(frameStart - lastGuardCheck).count() >= 100.0) {
             scene = app.guard.probe(app.overlayHwnd, app.cfg.gameSilence);
@@ -729,13 +786,23 @@ int main(int argc, char** argv) {
         bf.SourceConstantAlpha = 255;
         bf.AlphaFormat = AC_SRC_ALPHA;
 
+        GdiFlush();
+        if (!UpdateLayeredWindow(app.overlayHwnd, nullptr, &ptDst, &szWnd, app.memDC, &ptSrc, 0, &bf, ULW_ALPHA)) {
+            // Self-heal layered DIB surface if DWM/GDI invalidated it
+            app.bufW = app.bufH = 0;
+            ensureSurface(app, pixSize, pixSize);
+            app.renderer.render(app.controller.currentPose, ro, app.dibBits, false);
+            GdiFlush();
+            UpdateLayeredWindow(app.overlayHwnd, nullptr, &ptDst, &szWnd, app.memDC, &ptSrc, 0, &bf, ULW_ALPHA);
+        }
+
         bool justShown = false;
         if (!app.overlayShown) {
+            // Submit first per-pixel alpha frame BEFORE ShowWindow so DWM never flashes an opaque black surface!
             ShowWindow(app.overlayHwnd, SW_SHOWNOACTIVATE);
             app.overlayShown = true;
             justShown = true;
         }
-        UpdateLayeredWindow(app.overlayHwnd, nullptr, &ptDst, &szWnd, app.memDC, &ptSrc, 0, &bf, ULW_ALPHA);
 
         // Smart Z-order sync (~30 Hz or immediately on show):
         // yields strictly BELOW tray overflow popups, tooltips, context menus & IME bars!
@@ -750,7 +817,10 @@ int main(int argc, char** argv) {
             double realFps = fpsFrames * 1000.0 / elapsedFpsMs;
             double avgRender = renderMsSum / fpsFrames;
             std::swprintf(app.nid.szTip, std::size(app.nid.szTip), L"龙泡泡 (黍泡泡) · %.0f FPS · %.1fms", realFps, avgRender);
-            Shell_NotifyIconW(NIM_MODIFY, &app.nid);
+            if (app.trayRegistered && !Shell_NotifyIconW(NIM_MODIFY, &app.nid)) {
+                app.trayRegistered = false;
+                app.trayRetryStep = 0;
+            }
             fpsFrames = 0;
             renderMsSum = 0.0;
             lastFpsReport = frameStart;

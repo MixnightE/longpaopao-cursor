@@ -43,40 +43,52 @@ public:
             }
         }
 
-        // 2. Check genuine FPS mouse-lock via GetClipCursor:
+        // 2. Check genuine FPS mouse-lock via GetClipCursor & foreground-first fullscreen detection:
         //    - Locked to a tiny center box (<= 32x32), OR
-        //    - Cursor is BOTH hidden AND clipped strictly inside a single foreground window
-        //      (NOTE: Windows "Hide pointer while typing" on Backspace/numpad does NOT clip cursor,
-        //       so normal typing NEVER triggers silence!)
-        RECT clipRc{};
-        bool clippedTight = false;
-        if (GetClipCursor(&clipRc)) {
-            int cw = clipRc.right - clipRc.left;
-            int ch = clipRc.bottom - clipRc.top;
-            int vScreenW = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            int vScreenH = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if (cw > 0 && ch > 0 && cw <= 32 && ch <= 32) {
-                st.isLockedCursor = true;
-            } else if (cw > 0 && ch > 0 && (cw < vScreenW - 8 || ch < vScreenH - 8)) {
-                clippedTight = true;
-            }
-        }
-
-        // 3. Check exclusive D3D fullscreen & borderless fullscreen windows
+        //    - Real non-desktop, non-wallpaper foreground application is fullscreen / hidden+clipped!
         if (enableGameSilence) {
-            QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
-            if (SUCCEEDED(SHQueryUserNotificationState(&quns))) {
-                if (quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_BUSY) {
-                    st.isFullscreen = true;
+            HWND fg = GetForegroundWindow();
+            bool eligibleFg = isEligibleGameForeground(fg, ownHwnd);
+
+            RECT clipRc{};
+            bool clippedTight = false;
+            if (GetClipCursor(&clipRc)) {
+                int cw = clipRc.right - clipRc.left;
+                int ch = clipRc.bottom - clipRc.top;
+                if (cw > 0 && ch > 0 && cw <= 32 && ch <= 32) {
+                    st.isLockedCursor = true;
+                } else if (cw > 0 && ch > 0 && eligibleFg) {
+                    // Compare against the foreground window's monitor (NOT whole virtual desktop!)
+                    // so multi-monitor single-screen clipping never falsely triggers silence.
+                    HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(mon, &mi)) {
+                        int mw = mi.rcMonitor.right - mi.rcMonitor.left;
+                        int mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                        if (cw < mw - 8 || ch < mh - 8) {
+                            clippedTight = true;
+                        }
+                    }
                 }
             }
-            if (!st.isFullscreen) {
-                st.isFullscreen = detectBorderlessFullscreen(ownHwnd);
+
+            // Foreground-first classification: NEVER let global QUNS_BUSY or Wallpaper Engine
+            // bypass desktop/wallpaper exclusions!
+            if (eligibleFg) {
+                st.isFullscreen = detectBorderlessFullscreen(fg);
+                if (!st.isFullscreen) {
+                    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+                    if (SUCCEEDED(SHQueryUserNotificationState(&quns)) &&
+                        quns == QUNS_RUNNING_D3D_FULL_SCREEN) {
+                        st.isFullscreen = true;
+                    }
+                }
             }
 
             // ONLY silence on actual fullscreen games, tiny FPS cursor lock, or hidden+clipped game cursor!
-            // Normal desktop typing (Backspace, numpad, IME) hiding the pointer will NEVER hide Shu Bean!
-            st.shouldSilence = st.isFullscreen || st.isLockedCursor || (st.isHiddenCursor && clippedTight);
+            // Normal desktop typing (Backspace, numpad, IME) and wallpaper hosts will NEVER hide Shu Bean!
+            st.shouldSilence = st.isFullscreen || st.isLockedCursor || (eligibleFg && st.isHiddenCursor && clippedTight);
         }
 
         return st;
@@ -170,8 +182,62 @@ private:
                wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
     }
 
-    static bool detectBorderlessFullscreen(HWND ownHwnd) {
-        HWND fg = GetForegroundWindow();
+    static bool isWallpaperHost(HWND h) {
+        if (!h) return false;
+
+        // 1. Check parent/owner hierarchy for WorkerW / Progman wallpaper hosting
+        HWND parent = GetParent(h);
+        if (!parent) parent = GetAncestor(h, GA_PARENT);
+        if (parent && parent != GetDesktopWindow()) {
+            wchar_t pcls[128]{};
+            if (GetClassNameW(parent, pcls, 128) > 0 &&
+                (wcscmp(pcls, L"WorkerW") == 0 || wcscmp(pcls, L"Progman") == 0)) {
+                return true;
+            }
+        }
+
+        // 2. Check owning process executable basename (Wallpaper Engine, Lively, Rainmeter, etc.)
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        if (pid == 0) return false;
+
+        HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hProc) return false;
+
+        wchar_t path[MAX_PATH * 2]{};
+        DWORD len = static_cast<DWORD>(sizeof(path) / sizeof(path[0]));
+        bool matched = false;
+        if (QueryFullProcessImageNameW(hProc, 0, path, &len) && len > 0) {
+            const wchar_t* base = path;
+            for (const wchar_t* p = path; *p; ++p) {
+                if (*p == L'\\' || *p == L'/') base = p + 1;
+            }
+            static constexpr const wchar_t* kWallpaperExes[] = {
+                L"wallpaper32.exe",
+                L"wallpaper64.exe",
+                L"webwallpaper32.exe",
+                L"ui32.exe",
+                L"lively.exe",
+                L"lively.playercefsharp.exe",
+                L"lively.playerwebview2.exe",
+                L"lively.playermpv.exe",
+                L"deskscapes.exe",
+                L"rainmeter.exe",
+                L"translucenttb.exe",
+                L"explorer.exe",
+            };
+            for (const wchar_t* exe : kWallpaperExes) {
+                if (_wcsicmp(base, exe) == 0) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        CloseHandle(hProc);
+        return matched;
+    }
+
+    static bool isEligibleGameForeground(HWND fg, HWND ownHwnd) {
         if (!fg || fg == ownHwnd || fg == GetDesktopWindow() || fg == GetShellWindow()) {
             return false;
         }
@@ -182,6 +248,14 @@ private:
         if (GetClassNameW(fg, cls, 128) > 0 && isDesktopOrShellClass(cls)) {
             return false;
         }
+        if (isWallpaperHost(fg)) {
+            return false;
+        }
+        return true;
+    }
+
+    static bool detectBorderlessFullscreen(HWND fg) {
+        if (!fg) return false;
 
         LONG_PTR style = GetWindowLongPtrW(fg, GWL_STYLE);
         bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;

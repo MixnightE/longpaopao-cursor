@@ -300,6 +300,13 @@ public:
         int sy0 = std::max(1, y0), sy1 = std::min(H - 2, y1);
         int sx0 = std::max(1, x0), sx1 = std::min(W - 2, x1);
 
+        // Snapshot primary pass colors so parallel neighbor reads in Pass 3 are 100% data-race free!
+        if (sy0 <= sy1) {
+            size_t copyStart = static_cast<size_t>(sy0 - 1) * W;
+            size_t copyCount = static_cast<size_t>(sy1 - sy0 + 3) * W;
+            std::memcpy(colSnap_.data() + copyStart, colBuf_.data() + copyStart, copyCount * sizeof(Color3));
+        }
+
         pool_.parallelRows(sy0, sy1, [&](int r0, int r1) {
             for (int py = r0; py <= r1; ++py) {
                 for (int px = sx0; px <= sx1; ++px) {
@@ -363,11 +370,11 @@ public:
 
                     // ZERO-RAYMARCH 4x tangent-plane supersampling on face decals & 5-square flank checkerboard!
                     if (m == MAT_BODY) {
-                        const Color3& c0 = colBuf_[idx];
-                        const Color3& cL = colBuf_[idx - 1];
-                        const Color3& cR = colBuf_[idx + 1];
-                        const Color3& cU = colBuf_[idx - W];
-                        const Color3& cD = colBuf_[idx + W];
+                        const Color3& c0 = colSnap_[idx];
+                        const Color3& cL = colSnap_[idx - 1];
+                        const Color3& cR = colSnap_[idx + 1];
+                        const Color3& cU = colSnap_[idx - W];
+                        const Color3& cD = colSnap_[idx + W];
                         float diff = std::fabs(c0.r - cL.r) + std::fabs(c0.g - cL.g) +
                                      std::fabs(c0.r - cR.r) + std::fabs(c0.g - cR.g) +
                                      std::fabs(c0.r - cU.r) + std::fabs(c0.g - cU.g) +
@@ -581,6 +588,7 @@ private:
     std::vector<Vec3>    posBuf_;
     std::vector<Vec3>    normBuf_;
     std::vector<Color3>  colBuf_;
+    std::vector<Color3>  colSnap_;
     std::vector<float>   minDistPx_;
 
     static uint8_t toByte(float v) {
@@ -616,6 +624,7 @@ private:
         posBuf_.resize(n);
         normBuf_.resize(n);
         colBuf_.resize(n);
+        colSnap_.resize(n);
         minDistPx_.resize(n);
     }
 

@@ -66,11 +66,9 @@ public:
         idleTimer_ = 0.0f;
     }
 
-    // Never drops to choppy 15 FPS! Keeps silky 60/120 FPS active & 30 FPS sleeping.
+    // Keep constant presentation cadence during sleep (avoids Win11 25H2 DWM/MPO
+    // surface-fallback blackouts triggered by sudden 60->30 FPS throttling on static layered windows!)
     int recommendedFps(int maxCapFps = 60) const {
-        if (sleepStage_ == SleepStage::Sleeping && demoTimer_ <= 0.0f) {
-            return std::min(30, maxCapFps);
-        }
         return maxCapFps;
     }
 
