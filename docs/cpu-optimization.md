@@ -5,7 +5,7 @@
 
 ## 结果
 
-在 Core Ultra 7 265K + 4K 屏幕上，任务管理器显示的 CPU 占用从约 **20%**（睡眠时约 23%）降到稳定的 **2–4%**。
+在 Core Ultra 7 265K + 4K 屏幕上，任务管理器显示的 CPU 占用从约 **20%**（睡眠时约 23%）降到 **4% 以内**（60 FPS）。惊吓和爱心动作会略高，其中爱心约 5% 多。
 
 GitHub Actions 的同一台 x86 机器上运行 `--benchmark`（走路、蹦跳、拉长豆，各 3 次取平均）：
 
@@ -59,6 +59,8 @@ GitHub Actions 的同一台 x86 机器上运行 `--benchmark`（走路、蹦跳�
 - 渲染部分通过了 AddressSanitizer、UndefinedBehaviorSanitizer 和 ThreadSanitizer 检查。
 - 桌面程序只在一台电脑（265K，4K）上实际试用过，其他 CPU、多显示器和 Windows 10 没有测试。
 - 发布的 exe 由 GitHub Actions 用原项目的 `build.ps1`（MSVC）编译。`CMakeLists.txt` 为 MinGW GCC 加了一个规避 AVX 对齐崩溃的参数，但没有实际用 MinGW 编译过。
+- 爱心动作仍然偏贵：爱心特效会对整个窗口逐像素计算，没有像 `Zzz` 那样限制范围。
+- 这个 fork 只做这一次优化，不计划后续更新。
 
 ## 自己复现
 
