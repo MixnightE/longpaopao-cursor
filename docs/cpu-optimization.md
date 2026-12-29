@@ -54,6 +54,19 @@ GitHub Actions 的同一台 x86 机器上运行 `--benchmark`（走路、蹦跳�
 
 ![惊吓姿势的脚部，左：原版，右：修复后](shock-outline.png)
 
+### 顺带修复：弹出自动隐藏的任务栏时卡顿（`dev0.3.6-perf2`）
+
+全屏检测（`SHQueryUserNotificationState`）和更新托盘提示（`Shell_NotifyIcon`）都要等资源管理器回复。自动隐藏的任务栏正在弹出时，资源管理器很忙，这两个调用会阻塞渲染循环，黍泡泡随之停住。现在它们在后台线程运行（`shell_worker.h`），渲染循环只读取最新结果。
+
+在同一台电脑（265K，4K，60 Hz）上，前台为普通窗口时逐帧记录：
+
+| | 修复前 | 修复后 |
+|---|---|---|
+| 弹出任务栏时出现停顿 | 15 次中 13 次 | 6 次中 0 次 |
+| 最长帧间隔 | 224 ms | 17 ms |
+
+这两个调用在 `dev0.3.6` 里也在渲染循环中，这个 fork 之前没有改动过。
+
 ## 验证与局限
 
 - 渲染部分通过了 AddressSanitizer、UndefinedBehaviorSanitizer 和 ThreadSanitizer 检查。
