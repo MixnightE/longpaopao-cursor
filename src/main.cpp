@@ -699,6 +699,7 @@ int main(int argc, char** argv) {
     GetCursorPos(&initPt);
     app.controller.reset(static_cast<float>(initPt.x), static_cast<float>(initPt.y));
 
+    float dpi = getDpiForPoint(initPt.x, initPt.y);
     auto lastTime = std::chrono::steady_clock::now();
     auto lastTopmostCheck = lastTime;
     auto lastFpsReport = lastTime;
@@ -743,7 +744,10 @@ int main(int argc, char** argv) {
 
         POINT cur{};
         GetCursorPos(&cur);
-        float dpi = getDpiForPoint(cur.x, cur.y);
+        // Size and speed follow the monitor the pet is on, not the one the cursor already moved to
+        dpi = shu::settleDpi(dpi, app.controller.posX, app.controller.posY, [](float x, float y) {
+            return getDpiForPoint(static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)));
+        });
 
         shu::InputState in;
         in.cursorX = static_cast<float>(cur.x);

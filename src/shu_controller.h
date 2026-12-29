@@ -20,6 +20,18 @@ struct InputState {
     float scrollDelta = 0.0f;
 };
 
+// DPI scale of the monitor the pet stands on. It only changes once the pet is a few pixels inside the other
+// monitor, so walking along the border between two differently scaled monitors never flips the size back and forth.
+template <class DpiAt>
+float settleDpi(float current, float x, float y, DpiAt dpiAt) {
+    constexpr float MARGIN = 16.0f;
+    float next = dpiAt(x, y);
+    if (next == current) return current;
+    bool inside = dpiAt(x - MARGIN, y) == next && dpiAt(x + MARGIN, y) == next &&
+                  dpiAt(x, y - MARGIN) == next && dpiAt(x, y + MARGIN) == next;
+    return inside ? next : current;
+}
+
 class ShuController {
 public:
     float posX = 400.0f;
