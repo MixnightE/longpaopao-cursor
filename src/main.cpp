@@ -700,6 +700,10 @@ int main(int argc, char** argv) {
     double renderMsSum = 0.0;
     shu::SceneState scene{};
 
+    // High-resolution waitable timer (Win10 1803+): replaces the ~2 ms busy-wait at the end of each frame
+    HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/,
+                                               TIMER_ALL_ACCESS);
+
     MSG msg{};
     while (app.running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -784,6 +788,9 @@ int main(int argc, char** argv) {
         ro.groundShadow = true;
         ro.enableFx = true;
         ro.bgClearOpaque = false;
+        // Asleep, breathing moves well under a pixel per frame: re-raymarch only once it adds up to 0.25 px.
+        // Compositing, Zzz and window presentation still run at the full frame rate.
+        ro.bodyReuseTolPx = app.controller.activeClip == shu::ClipId::Sleep ? 0.25f : 0.0f;
 
         auto r0 = std::chrono::steady_clock::now();
         app.renderer.render(app.controller.currentPose, ro, app.dibBits, false);
@@ -846,7 +853,16 @@ int main(int argc, char** argv) {
             auto curT = std::chrono::steady_clock::now();
             if (curT >= targetEnd) break;
             auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(targetEnd - curT).count();
-            if (remUs > 2200) {
+            if (frameTimer && remUs > 700) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -static_cast<LONGLONG>(remUs - 400) * 10; // relative, 100 ns units
+                if (SetWaitableTimer(frameTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                    WaitForSingleObject(frameTimer, 50);
+                } else {
+                    CloseHandle(frameTimer);
+                    frameTimer = nullptr; // fall back to Sleep() pacing
+                }
+            } else if (remUs > 2200) {
                 Sleep(static_cast<DWORD>((remUs - 1500) / 1000));
             } else {
                 SwitchToThread();
@@ -863,6 +879,7 @@ int main(int argc, char** argv) {
         if (app.dibBmp) DeleteObject(app.dibBmp);
         DeleteDC(app.memDC);
     }
+    if (frameTimer) CloseHandle(frameTimer);
     if (hMutex) CloseHandle(hMutex);
     timeEndPeriod(1);
     return 0;

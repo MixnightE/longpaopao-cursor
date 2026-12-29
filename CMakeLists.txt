@@ -35,6 +35,9 @@ function(configure_shu_target target_name is_gui)
         target_compile_options(${target_name} PRIVATE -O3 -ffast-math -mavx2 -Wall -Wextra -Wno-unused-parameter)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             target_compile_options(${target_name} PRIVATE -finput-charset=UTF-8 -fexec-charset=UTF-8)
+            # GCC does not keep the Win64 stack 32-byte aligned (GCC bug 54412), so aligned AVX moves can crash.
+            # Needs binutils 2.38+.
+            target_compile_options(${target_name} PRIVATE -Wa,-muse-unaligned-vector-move)
         endif()
         target_link_options(${target_name} PRIVATE -static -static-libgcc -static-libstdc++)
         if(is_gui)
