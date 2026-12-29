@@ -167,9 +167,16 @@ inline ShuPose evalBrakeSettle(float u, float strength, float t) {
     return p;
 }
 
-// Waddling quad-trot (Ref #8) — takes monotonically integrated `phase` (zero frequency-jump jitter!)
-// and smooth `amp` in [0, 1] so low-speed creeping scales stride organically without trembling!
-inline ShuPose evalWalkPhase(float phase, float speed01, float amp = 1.0f, float fxTime = 0.0f) {
+// Waddling quad-trot (Ref #8)
+// Gait cadence as a function of normalized speed. Phase must be integrated over time
+// (phase += dt * walkFreq(speed01)), never computed as t * walkFreq(speed01): the latter
+// gives d(phase)/dt = freq + t * dfreq/dt, which explodes as uptime t grows and turns
+// acceleration/deceleration into gait jitter.
+inline float walkFreq(float speed01) {
+    return lerpf(5.8f, 10.5f, speed01);
+}
+
+inline ShuPose evalWalkPhase(float phase, float t, float speed01, float amp = 1.0f) {
     ShuPose p = ShuPose::rest();
     float a = clampf(amp, 0.0f, 1.0f);
     float s = std::sin(phase);
@@ -195,13 +202,13 @@ inline ShuPose evalWalkPhase(float phase, float speed01, float amp = 1.0f, float
     p.hornWiggle = 0.045f * s * a;
     p.expr = FaceExpr::Default;
     p.eyeOpen = 1.0f;
-    p.fxPhase = fxTime;
+    p.fxPhase = t;
     return p;
 }
 
+// Convenience wrapper for fixed-speed callers (preview sheet): constant freq -> no drift.
 inline ShuPose evalWalk(float t, float speed01) {
-    float freq = lerpf(6.5f, 10.5f, speed01);
-    return evalWalkPhase(t * freq, speed01, 1.0f, t);
+    return evalWalkPhase(t * walkFreq(speed01), t, speed01, 1.0f);
 }
 
 // Airborne zoomie / pastel rainbow dash (Ref #10 Panel 4)
