@@ -30,12 +30,14 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "shu_renderer.h"
 #include "shu_controller.h"
 #include "game_guard.h"
+#include "shell_worker.h"
 #ifndef SHUBEAN_DESKTOP_ONLY
 #include "png_writer.h"
 #endif
@@ -114,11 +116,9 @@ struct RawMouseAccum {
 // DIAG: one row per frame, written to diag.csv next to the exe
 struct DiagRow {
     float t, interval, pump, guard, render, present, zorder, tip, late;
-    int mode, zact, taskbarTop, curX, curY, petY, msgs;
+    int mode, zact, taskbarTop, curX, curY, petY, msgs, fgOwn;
 };
-const wchar_t* const kDiagNames[] = {
-    L"0 目前版本", L"1 原版的等待方式", L"2 12 條執行緒", L"3 等待時不讓出 CPU", L"4 模擬原版 CPU 負載", L"5 不搶視窗順序",
-};
+const wchar_t* const kDiagNames[] = {L"0 修正版", L"1 修正前", L"2 修正前 + 模擬原版 CPU 負載"};
 
 struct AppState {
     int diagMode = 0;
@@ -145,7 +145,7 @@ struct AppState {
     RawMouseAccum      mouse;
     shu::ShuRenderer   renderer;
     shu::ShuController controller;
-    shu::GameGuard     guard;
+    std::unique_ptr<shu::ShellWorker> shell; // everything that has to wait for Explorer
 
     float curAlpha     = 1.0f;
     bool  overlayShown = false;
@@ -411,17 +411,22 @@ void writeDiag(const AppState& app) {
     EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
     std::fprintf(f, "# %lux%lu@%luHz fpsCap=%d size=%d buf=%d\n", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency,
                  app.cfg.fpsCap, app.cfg.sizePreset, app.bufW);
-    std::fprintf(f, "t,mode,interval,pump,guard,render,present,zorder,tip,late,zact,taskbarTop,curX,curY,petY,msgs\n");
+    std::fprintf(f, "t,mode,interval,pump,guard,render,present,zorder,tip,late,zact,taskbarTop,curX,curY,petY,msgs,fgOwn\n");
     for (const DiagRow& r : app.diag) {
-        std::fprintf(f, "%.1f,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d\n", r.t, r.mode, r.interval, r.pump,
-                     r.guard, r.render, r.present, r.zorder, r.tip, r.late, r.zact, r.taskbarTop, r.curX, r.curY, r.petY, r.msgs);
+        std::fprintf(f, "%.1f,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d\n", r.t, r.mode, r.interval, r.pump,
+                     r.guard, r.render, r.present, r.zorder, r.tip, r.late, r.zact, r.taskbarTop, r.curX, r.curY, r.petY, r.msgs, r.fgOwn);
     }
     std::fclose(f);
 }
 
 void setDiagMode(AppState& app, int mode) {
     app.diagMode = mode;
-    app.renderer.diagThreads(mode == 2 || mode == 4 ? 12 : 4, mode == 3);
+    app.renderer.diagThreads(mode == 2 ? 12 : 4, false);
+    if (mode == 0) {
+        if (!app.shell) app.shell = std::make_unique<shu::ShellWorker>(app.overlayHwnd, app.cfg.gameSilence);
+    } else {
+        app.shell.reset();
+    }
 }
 
 LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -432,6 +437,7 @@ LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (app.wmTaskbarCreated != 0 && msg == app.wmTaskbarCreated) {
         app.trayRegistered = false;
         app.trayRetryStep = 0;
+        if (app.shell) app.shell->takeTrayFailure(); // stale: it was about the previous Explorer
         ensureTrayIcon(app, std::chrono::steady_clock::now(), true);
         return 0;
     }
@@ -493,7 +499,11 @@ LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case CMD_SPEED_TURBO:  app.cfg.speedMode = 1; changed = true; break;
 
                 case CMD_STICKER:      app.cfg.stickerBorder = !app.cfg.stickerBorder; changed = true; break;
-                case CMD_GAME_SILENCE: app.cfg.gameSilence   = !app.cfg.gameSilence;   changed = true; break;
+                case CMD_GAME_SILENCE:
+                    app.cfg.gameSilence = !app.cfg.gameSilence;
+                    if (app.shell) app.shell->setGameSilence(app.cfg.gameSilence);
+                    changed = true;
+                    break;
                 case CMD_HIDE_CAPTURE:
                     app.cfg.hideInCapture = !app.cfg.hideInCapture;
                     applyCaptureAffinity(app);
@@ -742,12 +752,14 @@ int main(int argc, char** argv) {
     app.controller.reset(static_cast<float>(initPt.x), static_cast<float>(initPt.y));
 
     auto lastTime = std::chrono::steady_clock::now();
-    auto lastGuardCheck = lastTime;
     auto lastTopmostCheck = lastTime;
     auto lastFpsReport = lastTime;
     int  fpsFrames = 0;
     double renderMsSum = 0.0;
+    app.shell = std::make_unique<shu::ShellWorker>(app.overlayHwnd, app.cfg.gameSilence);
     shu::SceneState scene{};
+    shu::GameGuard legacyGuard;
+    auto lastGuardCheck = lastTime;
 
     // High-resolution waitable timer (Win10 1803+): replaces the ~2 ms busy-wait at the end of each frame
     HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/,
@@ -782,13 +794,15 @@ int main(int argc, char** argv) {
         // Retry tray registration even while paused or game-silenced!
         ensureTrayIcon(app, frameStart, false);
 
-        if (std::chrono::duration<double, std::milli>(frameStart - lastGuardCheck).count() >= 100.0) {
-            scene = app.guard.probe(app.overlayHwnd, app.cfg.gameSilence);
+        if (!app.shell && std::chrono::duration<double, std::milli>(frameStart - lastGuardCheck).count() >= 100.0) {
+            scene = legacyGuard.probe(app.overlayHwnd, app.cfg.gameSilence); // DIAG: behaviour before the fix
             lastGuardCheck = frameStart;
         }
 
         const auto dGuard = DiagClock::now();
-        bool hideNow = app.cfg.paused || scene.shouldSilence;
+        const bool silence = app.shell ? app.shell->shouldSilence() : scene.shouldSilence;
+        const bool textCursor = app.shell ? app.shell->isTextCursor() : scene.isTextCursor;
+        bool hideNow = app.cfg.paused || silence;
         if (hideNow) {
             if (app.overlayShown) {
                 ShowWindow(app.overlayHwnd, SW_HIDE);
@@ -819,7 +833,7 @@ int main(int argc, char** argv) {
 
         // Adjustable percentage translucency when hovering text input (IDC_IBEAM)
         float targetAlpha = 1.0f;
-        if (app.cfg.textOpacityPct < 100 && scene.isTextCursor) {
+        if (app.cfg.textOpacityPct < 100 && textCursor) {
             float pct = static_cast<float>(app.cfg.textOpacityPct) / 100.0f;
             targetAlpha = in.leftDown ? std::max(0.12f, pct * 0.65f) : pct;
         }
@@ -854,7 +868,7 @@ int main(int argc, char** argv) {
 
         auto r0 = std::chrono::steady_clock::now();
         app.renderer.render(app.controller.currentPose, ro, app.dibBits, false);
-        if (app.diagMode == 4) app.renderer.diagBurn(12, 4.5);
+        if (app.diagMode == 2) app.renderer.diagBurn(12, 4.5);
         auto r1 = std::chrono::steady_clock::now();
         renderMsSum += std::chrono::duration<double, std::milli>(r1 - r0).count();
         ++fpsFrames;
@@ -890,7 +904,7 @@ int main(int argc, char** argv) {
         // Smart Z-order sync (~30 Hz or immediately on show):
         // yields strictly BELOW tray overflow popups, tooltips, context menus & IME bars!
         if (justShown || std::chrono::duration<double, std::milli>(frameStart - lastTopmostCheck).count() >= 33.0) {
-            if (app.diagMode != 5 || justShown) zact = shu::GameGuard::syncOverlayZOrder(app.overlayHwnd, justShown);
+            zact = shu::GameGuard::syncOverlayZOrder(app.overlayHwnd, justShown);
             lastTopmostCheck = frameStart;
         }
 
@@ -901,7 +915,14 @@ int main(int argc, char** argv) {
             double realFps = fpsFrames * 1000.0 / elapsedFpsMs;
             double avgRender = renderMsSum / fpsFrames;
             std::swprintf(app.nid.szTip, std::size(app.nid.szTip), L"龙泡泡 (黍泡泡) · %.0f FPS · %.1fms", realFps, avgRender);
-            if (app.trayRegistered && !Shell_NotifyIconW(NIM_MODIFY, &app.nid)) {
+            bool trayFailed = false;
+            if (app.shell) {
+                if (app.trayRegistered) app.shell->updateTray(app.nid);
+                trayFailed = app.shell->takeTrayFailure();
+            } else {
+                trayFailed = app.trayRegistered && !Shell_NotifyIconW(NIM_MODIFY, &app.nid);
+            }
+            if (trayFailed) {
                 app.trayRegistered = false;
                 app.trayRetryStep = 0;
             }
@@ -918,7 +939,7 @@ int main(int argc, char** argv) {
                 app.diag.push_back({msSince(diagStart, frameStart), dt * 1000.0f, msSince(pump0, frameStart), msSince(frameStart, dGuard),
                                     msSince(r0, r1), msSince(r1, dPresent), msSince(dPresent, dZ), msSince(dZ, dTip), lateMs,
                                     app.diagMode, zact, static_cast<int>(tr.top), static_cast<int>(cur.x), static_cast<int>(cur.y),
-                                    static_cast<int>(app.controller.posY), msgs});
+                                    static_cast<int>(app.controller.posY), msgs, GetForegroundWindow() == app.inputHwnd ? 1 : 0});
             }
         }
 
@@ -929,7 +950,7 @@ int main(int argc, char** argv) {
             auto curT = std::chrono::steady_clock::now();
             if (curT >= targetEnd) { lateMs = msSince(targetEnd, curT); break; }
             auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(targetEnd - curT).count();
-            if (frameTimer && remUs > 700 && app.diagMode != 1 && app.diagMode != 4) {
+            if (frameTimer && remUs > 700 && app.diagMode != 2) {
                 LARGE_INTEGER due{};
                 due.QuadPart = -static_cast<LONGLONG>(remUs - 400) * 10; // relative, 100 ns units
                 if (SetWaitableTimer(frameTimer, &due, 0, nullptr, nullptr, FALSE)) {
@@ -946,6 +967,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    app.shell.reset();
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     writeDiag(app);
     if (app.trayIcon) DestroyIcon(app.trayIcon);
