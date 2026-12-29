@@ -168,10 +168,17 @@ inline ShuPose evalBrakeSettle(float u, float strength, float t) {
 }
 
 // Waddling quad-trot (Ref #8)
-inline ShuPose evalWalk(float t, float speed01) {
+// Gait cadence as a function of normalized speed. Phase must be integrated over time
+// (phase += dt * walkFreq(speed01)), never computed as t * walkFreq(speed01): the latter
+// gives d(phase)/dt = freq + t * dfreq/dt, which explodes as uptime t grows and turns
+// acceleration/deceleration into gait jitter.
+inline float walkFreq(float speed01) {
+    return lerpf(6.5f, 10.5f, speed01);
+}
+
+inline ShuPose evalWalkPhase(float phase, float t, float speed01) {
     ShuPose p = ShuPose::rest();
-    float freq = lerpf(6.5f, 10.5f, speed01);
-    float ph = t * freq;
+    float ph = phase;
     float s = std::sin(ph);
     float c = std::cos(ph);
 
@@ -197,6 +204,11 @@ inline ShuPose evalWalk(float t, float speed01) {
     p.eyeOpen = 1.0f;
     p.fxPhase = t;
     return p;
+}
+
+// Convenience wrapper for fixed-speed callers (preview sheet): constant freq -> no drift.
+inline ShuPose evalWalk(float t, float speed01) {
+    return evalWalkPhase(t * walkFreq(speed01), t, speed01);
 }
 
 // Airborne zoomie / pastel rainbow dash (Ref #10 Panel 4)

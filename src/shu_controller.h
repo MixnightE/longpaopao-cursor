@@ -41,6 +41,8 @@ public:
         chaseTime_ = 0.0f;
         dragHoldTimer_ = 0.0f;
         turnDirLock_ = 0;
+        walkPhase_ = 0.0f;
+        zoomingLatch_ = false;
         sleepStage_ = SleepStage::Awake;
         currentPose = ShuPose::rest();
         currentPose.yaw = facingYaw;
@@ -224,7 +226,11 @@ public:
                 }
             } else {
                 chaseTime_ = 0.0f;
-                float maxSpeed = (excess > 220.0f * dpiScale ? 740.0f : 360.0f) * dpiScale;
+                // Continuous far/near speed cap (360 near cursor -> 740 far) over a smooth
+                // band instead of a hard 740<->360 step at excess==220, which caused a
+                // speed limit cycle and rapid Run/Walk chatter around the zoom threshold.
+                float farT = smoothstep(120.0f * dpiScale, 320.0f * dpiScale, excess);
+                float maxSpeed = lerpf(360.0f, 740.0f, farT) * dpiScale;
                 float desiredSpeed = std::min(maxSpeed, excess * 4.8f);
                 float tvx = nx * desiredSpeed;
                 float tvy = ny * desiredSpeed;
@@ -251,9 +257,19 @@ public:
 
             float spd = std::hypot(velX, velY) * invDpi;
             moving = (spd > 14.0f);
-            zooming = !skidding && (speedMode == SpeedMode::Turbo
-                ? (spd > 520.0f && chaseTime_ > 0.36f && align > 0.55f)
-                : (spd > 440.0f && align > 0.55f));
+            // Run/Walk selection uses hysteresis so threshold ripple can never chatter clips.
+            if (skidding) {
+                zoomingLatch_ = false;
+            } else if (speedMode == SpeedMode::Turbo) {
+                bool enter = (spd > 520.0f && chaseTime_ > 0.36f && align > 0.55f);
+                bool stay  = zoomingLatch_ && spd > 420.0f && chaseTime_ > 0.20f && align > 0.45f;
+                zoomingLatch_ = enter || stay;
+            } else {
+                bool enter = (spd > 440.0f && align > 0.55f);
+                bool stay  = zoomingLatch_ && spd > 340.0f && align > 0.45f;
+                zoomingLatch_ = enter || stay;
+            }
+            zooming = zoomingLatch_;
             if (spd > peakMoveSpeed_) peakMoveSpeed_ = spd;
 
             // Smooth continuous yaw (blend front-gaze offset seamlessly out as speed rises -> zero boundary snap!)
@@ -348,6 +364,13 @@ public:
             blinkOpen = 1.0f - std::sin(bu * PI);
         }
 
+        // Integrate walk gait phase (frame-rate & uptime independent). Computing phase as
+        // time_ * walkFreq(spd) amplifies any speed change by time_, causing gait jitter.
+        float walkSpd = std::hypot(velX, velY) * invDpi;
+        float walkSpd01 = clampf(walkSpd / 380.0f, 0.0f, 1.0f);
+        walkPhase_ += dt * clips::walkFreq(walkSpd01);
+        if (walkPhase_ >= TAU) walkPhase_ -= TAU;
+
         // Tick timers
         if (demoTimer_   > 0.0f) demoTimer_   = std::max(0.0f, demoTimer_   - dt);
         if (shockTimer_  > 0.0f) shockTimer_  = std::max(0.0f, shockTimer_  - dt);
@@ -408,8 +431,7 @@ public:
         } else if (moving) {
             activeClip = ClipId::Walk;
             blendRate = 11.0f;
-            float spd01 = clampf((std::hypot(velX, velY) * invDpi) / 380.0f, 0.0f, 1.0f);
-            target = clips::evalWalk(time_, spd01);
+            target = clips::evalWalkPhase(walkPhase_, time_, walkSpd01);
         } else if (brakeTimer_ > 0.0f) {
             activeClip = ClipId::BrakeSettle;
             blendRate = 14.0f;
@@ -455,6 +477,8 @@ private:
     }
 
     float time_ = 0.0f;
+    float walkPhase_ = 0.0f;
+    bool  zoomingLatch_ = false;
     float lastCurX_ = 0.0f, lastCurY_ = 0.0f;
     float lastSignX_ = 0.0f;
     float shakeEnergy_ = 0.0f;
