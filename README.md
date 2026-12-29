@@ -1,5 +1,8 @@
 # 龙泡泡桌面指针 · LongPaopao Cursor
 
+> **这是非官方修改版**，基于 [leaf0329/longpaopao-cursor](https://github.com/leaf0329/longpaopao-cursor) `dev0.3.6`，主要降低 CPU 占用：在 265K + 4K 屏幕上从约 20% 降到 2–4%。修改由 AI（Claude）编写，未经原作者审阅。
+> [下载修改版](https://github.com/MixnightE/longpaopao-cursor/releases/latest) · [优化报告](docs/cpu-optimization.md) · [原版下载](https://github.com/leaf0329/longpaopao-cursor/releases)
+
 一款极低占用的 **Windows 纯原生 C++20 桌面龙泡泡鼠标伴侣**——零 `.NET`、零 `WebView2`、零 GPU 上下文与 **0 MiB 独显显存**，单文件仅约 **325 KB**，双击即用。
 
 当前首个实装形象为 **黍泡泡（Shu Bean）**，使用纯 CPU 真 3D 解析 SDF（有向距离场）实时渲染，兼具圆润立体手感、平滑解析抗锯齿与高刷游戏兼容性。

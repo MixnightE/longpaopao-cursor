@@ -22,7 +22,7 @@ jobs:
 
       # Compares CPU time (all threads added up) with the main branch on the same machine
       - name: Benchmark against main
-        if: github.ref != 'refs/heads/main'
+        if: github.ref != 'refs/heads/main' && github.ref_type != 'tag'
         continue-on-error: true
         shell: pwsh
         run: |
@@ -57,3 +57,30 @@ jobs:
           path: |
             build/ShuBeanCursor.exe
             build/preview_sheet.png
+
+  # Pushing a dev* tag publishes the exe on the Releases page
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'dev')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ShuBeanCursorDesktop
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<EOF
+          **非官方修改版**，基于 [leaf0329/longpaopao-cursor](https://github.com/leaf0329/longpaopao-cursor)。修改由 AI（Claude）编写，未经原作者审阅。使用问题请反馈到本仓库，不要打扰原作者。
+
+          下载 \`ShuBeanCursorDesktop.exe\`，先从托盘退出旧版，再双击运行。需要 Windows 10/11 x64 和支持 AVX2 的 CPU。exe 没有签名，SmartScreen 提示时选“更多信息”→“仍要运行”。
+
+          改动内容与测试结果：[CPU 占用优化报告](https://github.com/$GH_REPO/blob/$TAG/docs/cpu-optimization.md)
+          EOF
+          gh release create "$TAG" ShuBeanCursorDesktop.exe --verify-tag --latest --title "龙泡泡桌面指针 $TAG（非官方修改版）" --notes-file notes.md
