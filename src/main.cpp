@@ -4,6 +4,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -19,6 +25,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -27,12 +35,14 @@
 #include "game_guard.h"
 #include "png_writer.h"
 
+#ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "dwmapi.lib")
+#endif
 
 namespace {
 
@@ -143,7 +153,7 @@ void loadConfig(AppConfig& cfg, const std::wstring& path) {
 void saveConfig(const AppConfig& cfg, const std::wstring& path) {
     auto writeInt = [&](const wchar_t* key, int val) {
         wchar_t buf[32];
-        swprintf_s(buf, L"%d", val);
+        std::swprintf(buf, std::size(buf), L"%d", val);
         WritePrivateProfileStringW(L"ShuBean", key, buf, path.c_str());
     };
     writeInt(L"SizePreset", cfg.sizePreset);
@@ -299,9 +309,9 @@ void showTrayMenu(AppState& app) {
 
     wchar_t textOpLabel[64];
     if (app.cfg.textOpacityPct >= 100) {
-        wcscpy_s(textOpLabel, L"选字/输入时透明度 (已关闭)");
+        std::swprintf(textOpLabel, std::size(textOpLabel), L"%ls", L"选字/输入时透明度 (已关闭)");
     } else {
-        swprintf_s(textOpLabel, L"选字/输入时透明度 (%d%%)", app.cfg.textOpacityPct);
+        std::swprintf(textOpLabel, std::size(textOpLabel), L"选字/输入时透明度 (%d%%)", app.cfg.textOpacityPct);
     }
 
     AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hSize),   L"龙泡泡尺寸");
@@ -608,7 +618,7 @@ int main(int argc, char** argv) {
     app.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     app.nid.uCallbackMessage = WM_TRAYICON;
     app.nid.hIcon = app.trayIcon;
-    wcscpy_s(app.nid.szTip, L"龙泡泡桌面指针 (黍泡泡 · 双击暂停 / 右键菜单)");
+    std::swprintf(app.nid.szTip, std::size(app.nid.szTip), L"%ls", L"龙泡泡桌面指针 (黍泡泡 · 双击暂停 / 右键菜单)");
     Shell_NotifyIconW(NIM_ADD, &app.nid);
 
     POINT initPt{};
@@ -733,7 +743,7 @@ int main(int argc, char** argv) {
         if (elapsedFpsMs >= 1500.0 && fpsFrames > 0) {
             double realFps = fpsFrames * 1000.0 / elapsedFpsMs;
             double avgRender = renderMsSum / fpsFrames;
-            swprintf_s(app.nid.szTip, L"龙泡泡 (黍泡泡) · %.0f FPS · %.1fms", realFps, avgRender);
+            std::swprintf(app.nid.szTip, std::size(app.nid.szTip), L"龙泡泡 (黍泡泡) · %.0f FPS · %.1fms", realFps, avgRender);
             Shell_NotifyIconW(NIM_MODIFY, &app.nid);
             fpsFrames = 0;
             renderMsSum = 0.0;

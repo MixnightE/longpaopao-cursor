@@ -43,7 +43,24 @@
 
 ## 从源码构建
 
-需要 **Visual Studio 2022（含 C++ 桌面开发工具 / Build Tools）** 与 Windows SDK：
+支持 **GNU Make（MinGW-w64 / MSYS2 / Clang / Linux 交叉编译）**、**CMake** 与 **MSVC PowerShell 脚本** 三种方式：
+
+### 方式一：Make（MinGW-w64 / MSYS2 / Linux 交叉编译）
+
+```bash
+make
+# 也可单独构建或运行基准测试：
+# make desktop / make cli / make benchmark / make clean
+```
+
+### 方式二：CMake（MSVC / MinGW / Ninja / Visual Studio）
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+### 方式三：MSVC 一键脚本（Visual Studio 2022 Build Tools）
 
 ```powershell
 .\build.ps1

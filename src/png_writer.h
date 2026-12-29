@@ -92,7 +92,12 @@ inline bool writePngRGBA(const std::string& path, int w, int h, const uint8_t* r
     pushChunk(png, "IEND", {});
 
     FILE* fp = nullptr;
+#ifdef _MSC_VER
     if (fopen_s(&fp, path.c_str(), "wb") != 0 || !fp) return false;
+#else
+    fp = std::fopen(path.c_str(), "wb");
+    if (!fp) return false;
+#endif
     bool ok = (std::fwrite(png.data(), 1, png.size(), fp) == png.size());
     std::fclose(fp);
     return ok;
