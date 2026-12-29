@@ -21,6 +21,8 @@ struct RenderOpts {
     float scale          = 1.0f;   // Character scale multiplier
     float cameraElevDeg  = 20.0f;  // Orthographic camera elevation angle (deg)
     float masterAlpha    = 1.0f;   // Overall alpha (for adjustable translucent fade)
+    float subpixelX      = 0.0f;   // Fractional [-0.5, +0.5] subpixel X offset for silky slow glide
+    float subpixelY      = 0.0f;   // Fractional [-0.5, +0.5] subpixel Y offset for silky slow glide
     bool  stickerBorder  = true;   // Warm off-white Cat-Cursor style sticker halo (#F6F6F3)
     bool  groundShadow   = true;   // Soft contact drop shadow underneath
     bool  enableFx       = true;   // Floating Zzz / hearts / shock burst / zoomie trail
@@ -627,8 +629,8 @@ private:
         }
         pxPerUnit_ = std::max(16.0f, baseUnit);
         invPxPerUnit_ = 1.0f / pxPerUnit_;
-        centerX_ = opts.width * 0.50f;
-        centerY_ = opts.height * lerpf(0.69f, 0.81f, longAmt_);
+        centerX_ = opts.width * 0.50f + opts.subpixelX;
+        centerY_ = opts.height * lerpf(0.69f, 0.81f, longAmt_) + opts.subpixelY;
 
         float elev = opts.cameraElevDeg * DEG2RAD;
         Mat3 camRot = Mat3::rotX(elev);

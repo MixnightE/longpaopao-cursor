@@ -167,22 +167,22 @@ inline ShuPose evalBrakeSettle(float u, float strength, float t) {
     return p;
 }
 
-// Waddling quad-trot (Ref #8)
-inline ShuPose evalWalk(float t, float speed01) {
+// Waddling quad-trot (Ref #8) — takes monotonically integrated `phase` (zero frequency-jump jitter!)
+// and smooth `amp` in [0, 1] so low-speed creeping scales stride organically without trembling!
+inline ShuPose evalWalkPhase(float phase, float speed01, float amp = 1.0f, float fxTime = 0.0f) {
     ShuPose p = ShuPose::rest();
-    float freq = lerpf(6.5f, 10.5f, speed01);
-    float ph = t * freq;
-    float s = std::sin(ph);
-    float c = std::cos(ph);
+    float a = clampf(amp, 0.0f, 1.0f);
+    float s = std::sin(phase);
+    float c = std::cos(phase);
 
-    p.roll = 0.13f * s;
-    p.bounceY = std::fabs(s) * lerpf(0.050f, 0.092f, speed01);
-    p.pitch = 0.05f + 0.05f * std::fabs(c);
-    p.squashY = 1.0f + 0.06f * (std::fabs(s) - 0.5f);
-    p.stretchXZ = 1.0f - 0.03f * (std::fabs(s) - 0.5f);
+    p.roll = 0.13f * s * a;
+    p.bounceY = std::fabs(s) * lerpf(0.050f, 0.092f, speed01) * a;
+    p.pitch = (0.04f + 0.045f * std::fabs(c)) * a;
+    p.squashY = 1.0f + 0.055f * (std::fabs(s) - 0.5f) * a;
+    p.stretchXZ = 1.0f - 0.028f * (std::fabs(s) - 0.5f) * a;
 
-    float stepZ = 0.11f;
-    float stepY = 0.065f;
+    float stepZ = 0.11f * a;
+    float stepY = 0.065f * a;
     float aLift = std::max(0.0f, s);
     float bLift = std::max(0.0f, -s);
     p.footFL = {0.0f, aLift * stepY,  c * stepZ};
@@ -190,13 +190,18 @@ inline ShuPose evalWalk(float t, float speed01) {
     p.footFR = {0.0f, bLift * stepY, -c * stepZ};
     p.footBL = {0.0f, bLift * stepY, -c * stepZ};
 
-    p.tailWag = -0.32f * std::sin(ph - 0.65f);
-    p.tailLift = 0.10f + 0.06f * std::fabs(s);
-    p.hornWiggle = 0.05f * s;
+    p.tailWag = -0.32f * std::sin(phase - 0.65f) * lerpf(0.35f, 1.0f, a);
+    p.tailLift = (0.08f + 0.06f * std::fabs(s)) * a;
+    p.hornWiggle = 0.045f * s * a;
     p.expr = FaceExpr::Default;
     p.eyeOpen = 1.0f;
-    p.fxPhase = t;
+    p.fxPhase = fxTime;
     return p;
+}
+
+inline ShuPose evalWalk(float t, float speed01) {
+    float freq = lerpf(6.5f, 10.5f, speed01);
+    return evalWalkPhase(t * freq, speed01, 1.0f, t);
 }
 
 // Airborne zoomie / pastel rainbow dash (Ref #10 Panel 4)

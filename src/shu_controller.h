@@ -37,9 +37,12 @@ public:
         velX = velY = 0.0f;
         lastCurX_ = x;
         lastCurY_ = y;
+        smoothCurX_ = x;
+        smoothCurY_ = y;
         idleTimer_ = 0.0f;
         chaseTime_ = 0.0f;
         dragHoldTimer_ = 0.0f;
+        walkPhase_ = 0.0f;
         turnDirLock_ = 0;
         sleepStage_ = SleepStage::Awake;
         currentPose = ShuPose::rest();
@@ -128,12 +131,19 @@ public:
             idleTimer_ = 0.0f;
         }
 
+        // Adaptive cursor low-pass filter for chase steering:
+        // filters out 1px integer mouse-staircase quantization at low speed while staying snappy on fast whips!
+        float curFilterRate = lerpf(16.0f, 52.0f, smoothstep(45.0f, 320.0f, cSpeed));
+        float curAlpha = 1.0f - std::exp(-dt * curFilterRate);
+        smoothCurX_ = lerpf(smoothCurX_, in.cursorX, curAlpha);
+        smoothCurY_ = lerpf(smoothCurY_, in.cursorY, curAlpha);
+
         // C1-continuous cursor chasing kinematics:
         // ZERO discontinuity at stopRadius -> slow drags glide smoothly at exact hand speed,
         // while fast far whips build directional Turbo Boost with inertial SkidBrake turnarounds!
         float stopRadius = 56.0f * dpiScale;
-        float toX = in.cursorX - posX;
-        float toY = in.cursorY - posY;
+        float toX = smoothCurX_ - posX;
+        float toY = smoothCurY_ - posY;
         float dist = std::hypot(toX, toY);
         float invDpi = 1.0f / std::max(dpiScale, 0.5f);
         float excess = std::max(0.0f, dist - stopRadius); // 0 right at stopRadius (smooth C1 ramp!)
@@ -205,8 +215,11 @@ public:
                 } else {
                     float tvx = nx * desiredSpeed;
                     float tvy = ny * desiredSpeed;
-                    float dvx = tvx - velX;
-                    float dvy = tvy - velY;
+                    // Smooth exponential velocity tracking eliminates 1px step-snap jitter at low speeds!
+                    float velRate = lerpf(11.0f, 22.0f, turbo01);
+                    float velAlpha = 1.0f - std::exp(-dt * velRate);
+                    float dvx = (tvx - velX) * velAlpha;
+                    float dvy = (tvy - velY) * velAlpha;
                     float dvLen = std::hypot(dvx, dvy);
                     bool slowing = (desiredSpeed < curSpdPx);
                     float maxAccel = slowing
@@ -218,8 +231,8 @@ public:
                         velX += dvx * k;
                         velY += dvy * k;
                     } else {
-                        velX = tvx;
-                        velY = tvy;
+                        velX += dvx;
+                        velY += dvy;
                     }
                 }
             } else {
@@ -228,8 +241,9 @@ public:
                 float desiredSpeed = std::min(maxSpeed, excess * 4.8f);
                 float tvx = nx * desiredSpeed;
                 float tvy = ny * desiredSpeed;
-                float dvx = tvx - velX;
-                float dvy = tvy - velY;
+                float velAlpha = 1.0f - std::exp(-dt * 11.5f);
+                float dvx = (tvx - velX) * velAlpha;
+                float dvy = (tvy - velY) * velAlpha;
                 float dvLen = std::hypot(dvx, dvy);
                 float maxAccel = (align < 0.2f ? 2400.0f : 1500.0f) * dpiScale;
                 float maxStep = maxAccel * dt;
@@ -237,8 +251,8 @@ public:
                     velX += dvx * (maxStep / dvLen);
                     velY += dvy * (maxStep / dvLen);
                 } else {
-                    velX = tvx;
-                    velY = tvy;
+                    velX += dvx;
+                    velY += dvy;
                 }
                 if (curSpd > 260.0f && align < 0.05f) {
                     skidding = true;
@@ -250,7 +264,9 @@ public:
             posY += velY * dt;
 
             float spd = std::hypot(velX, velY) * invDpi;
-            moving = (spd > 14.0f);
+            // Hysteresis prevents rapid Walk <-> Idle toggling during gentle creeping!
+            float moveThresh = wasMoving_ ? 10.0f : 22.0f;
+            moving = (spd > moveThresh);
             zooming = !skidding && (speedMode == SpeedMode::Turbo
                 ? (spd > 520.0f && chaseTime_ > 0.36f && align > 0.55f)
                 : (spd > 440.0f && align > 0.55f));
@@ -276,7 +292,7 @@ public:
                     }
                 }
 
-                float turnRate = skidding ? 8.5f : lerpf(6.0f, 11.5f, smoothstep(10.0f, 120.0f, spd));
+                float turnRate = skidding ? 8.5f : lerpf(4.5f, 11.5f, smoothstep(15.0f, 140.0f, spd));
                 float step = diff * (1.0f - std::exp(-dt * turnRate));
                 facingYaw = wrapAngle(facingYaw + step);
             }
@@ -290,7 +306,7 @@ public:
             posY += velY * dt;
 
             float spd = std::hypot(velX, velY) * invDpi;
-            moving = (spd > 18.0f);
+            moving = (spd > (wasMoving_ ? 10.0f : 22.0f));
 
             // Only trigger BrakeSettle rebound when stopping from a genuine brisk run (> 300 px/s), never slow drags!
             if (wasMoving_ && !moving && peakMoveSpeed_ > 300.0f) {
@@ -407,9 +423,14 @@ public:
             target = clips::evalRun(time_);
         } else if (moving) {
             activeClip = ClipId::Walk;
-            blendRate = 11.0f;
-            float spd01 = clampf((std::hypot(velX, velY) * invDpi) / 380.0f, 0.0f, 1.0f);
-            target = clips::evalWalk(time_, spd01);
+            blendRate = 10.5f;
+            float spd = std::hypot(velX, velY) * invDpi;
+            float spd01 = clampf(spd / 380.0f, 0.0f, 1.0f);
+            // Monotonically integrated walk phase -> ZERO frequency-modulation phase jumps even after hours of runtime!
+            float walkFreq = lerpf(5.6f, 10.5f, spd01);
+            walkPhase_ = std::fmod(walkPhase_ + dt * walkFreq, TAU);
+            float gaitAmp = smoothstep(8.0f, 95.0f, spd);
+            target = clips::evalWalkPhase(walkPhase_, spd01, gaitAmp, time_);
         } else if (brakeTimer_ > 0.0f) {
             activeClip = ClipId::BrakeSettle;
             blendRate = 14.0f;
@@ -456,12 +477,14 @@ private:
 
     float time_ = 0.0f;
     float lastCurX_ = 0.0f, lastCurY_ = 0.0f;
+    float smoothCurX_ = 0.0f, smoothCurY_ = 0.0f;
     float lastSignX_ = 0.0f;
     float shakeEnergy_ = 0.0f;
     float petEnergy_ = 0.0f;
     float idleTimer_ = 0.0f;
     float chaseTime_ = 0.0f;
     float dragHoldTimer_ = 0.0f;
+    float walkPhase_ = 0.0f;
     int   turnDirLock_ = 0; // -1 or +1 to prevent ±PI branch-cut flip-flop during 180° U-turns
 
     SleepStage sleepStage_ = SleepStage::Awake;

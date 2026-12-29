@@ -695,12 +695,21 @@ int main(int argc, char** argv) {
         pixSize = std::clamp(pixSize, 96, 360);
         ensureSurface(app, pixSize, pixSize);
 
+        // Subpixel-exact window placement: integer window coords + fractional [-0.5, +0.5] SDF offset
+        // completely eliminates 1px integer snapping judder during slow mouse following!
+        float exactX = app.controller.posX - pixSize * 0.50f;
+        float exactY = app.controller.posY - pixSize * 0.69f;
+        int wx = static_cast<int>(std::floor(exactX + 0.5f));
+        int wy = static_cast<int>(std::floor(exactY + 0.5f));
+
         shu::RenderOpts ro;
         ro.width = pixSize;
         ro.height = pixSize;
         ro.scale = 1.0f;
         ro.cameraElevDeg = 20.0f;
         ro.masterAlpha = app.curAlpha;
+        ro.subpixelX = exactX - static_cast<float>(wx);
+        ro.subpixelY = exactY - static_cast<float>(wy);
         ro.stickerBorder = app.cfg.stickerBorder;
         ro.groundShadow = true;
         ro.enableFx = true;
@@ -711,9 +720,6 @@ int main(int argc, char** argv) {
         auto r1 = std::chrono::steady_clock::now();
         renderMsSum += std::chrono::duration<double, std::milli>(r1 - r0).count();
         ++fpsFrames;
-
-        int wx = static_cast<int>(std::lround(app.controller.posX - pixSize * 0.50f));
-        int wy = static_cast<int>(std::lround(app.controller.posY - pixSize * 0.69f));
 
         POINT ptDst{wx, wy};
         POINT ptSrc{0, 0};
