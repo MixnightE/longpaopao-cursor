@@ -21,7 +21,9 @@
 #include <dwmapi.h>
 #include <mmsystem.h>
 #include <shellapi.h>
+#ifndef SHUBEAN_DESKTOP_ONLY
 #include <psapi.h>
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -34,13 +36,17 @@
 #include "shu_renderer.h"
 #include "shu_controller.h"
 #include "game_guard.h"
+#ifndef SHUBEAN_DESKTOP_ONLY
 #include "png_writer.h"
+#endif
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
+#ifndef SHUBEAN_DESKTOP_ONLY
 #pragma comment(lib, "psapi.lib")
+#endif
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "dwmapi.lib")
 #endif
@@ -475,6 +481,7 @@ LRESULT CALLBACK overlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+#ifndef SHUBEAN_DESKTOP_ONLY
 int runPreviewSheet(const std::string& outPath) {
     constexpr int CELL = 280;
     constexpr int COLS = 4;
@@ -601,10 +608,12 @@ int runBenchmark() {
     benchSize(306); // 150% DPI real-world test!
     return 0;
 }
+#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
+#ifndef SHUBEAN_DESKTOP_ONLY
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--preview-sheet") == 0 && i + 1 < argc) {
             return runPreviewSheet(argv[i + 1]);
@@ -613,6 +622,10 @@ int main(int argc, char** argv) {
             return runBenchmark();
         }
     }
+#else
+    (void)argc;
+    (void)argv;
+#endif
 
     // Request 1 ms Windows timer granularity (eliminates 15.6ms Sleep() frame-pacing stutter!)
     timeBeginPeriod(1);
