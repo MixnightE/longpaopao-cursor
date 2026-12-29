@@ -97,8 +97,8 @@ public:
     // Smart Z-order management: keeps overlay above normal windows & taskbar,
     // while ALWAYS yielding strictly BELOW visible Windows tray overflow popups,
     // tooltips, context menus, XAML flyouts, and IME candidate bars!
-    static void syncOverlayZOrder(HWND overlayHwnd, bool forceTopIfClear) {
-        if (!overlayHwnd) return;
+    static int syncOverlayZOrder(HWND overlayHwnd, bool forceTopIfClear) { // DIAG: returns the action taken
+        if (!overlayHwnd) return 0;
 
         HWND lowestPopup = nullptr;
         bool overlaySeenBeforePopup = false;
@@ -140,11 +140,14 @@ public:
             // If overlay is above ANY visible tray overflow / tooltip / menu / IME, drop it strictly behind lowestPopup!
             if (overlaySeenBeforePopup || !overlaySeen) {
                 SetWindowPos(overlayHwnd, lowestPopup, 0, 0, 0, 0, flags);
+                return 1;
             }
         } else if (forceTopIfClear || !overlaySeen || taskbarAboveOverlay) {
             // No system popup open: keep overlay cleanly above normal apps & taskbar
             SetWindowPos(overlayHwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            return 2;
         }
+        return 0;
     }
 
 private:

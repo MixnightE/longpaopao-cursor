@@ -88,6 +88,7 @@ enum MenuCmd : UINT {
     CMD_DEMO_SLEEP   = 1024,
     CMD_DEMO_ZOOM    = 1025,
     CMD_PAUSE        = 1030,
+    CMD_DIAG_0       = 1070, // DIAG modes 0..5
     CMD_EXIT         = 1099,
 };
 
@@ -110,7 +111,18 @@ struct RawMouseAccum {
     float scrollDelta = 0.0f;
 };
 
+// DIAG: one row per frame, written to diag.csv next to the exe
+struct DiagRow {
+    float t, interval, pump, guard, render, present, zorder, tip, late;
+    int mode, zact, taskbarTop, curX, curY, petY, msgs;
+};
+const wchar_t* const kDiagNames[] = {
+    L"0 目前版本", L"1 原版的等待方式", L"2 12 條執行緒", L"3 等待時不讓出 CPU", L"4 模擬原版 CPU 負載", L"5 不搶視窗順序",
+};
+
 struct AppState {
+    int diagMode = 0;
+    std::vector<DiagRow> diag;
     HWND overlayHwnd = nullptr;
     HWND inputHwnd   = nullptr;
     HICON trayIcon   = nullptr;
@@ -349,6 +361,12 @@ void showTrayMenu(AppState& app) {
     AppendMenuW(hDemo, MF_STRING, CMD_DEMO_ZOOM,  L"彩虹冲刺 (Zoomie)");
     AppendMenuW(hDemo, MF_STRING, CMD_DEMO_SLEEP, L"慢慢犯困入睡 (过渡演示)");
 
+    HMENU hDiag = CreatePopupMenu();
+    for (int i = 0; i < static_cast<int>(std::size(kDiagNames)); ++i) {
+        AppendMenuW(hDiag, MF_STRING | (app.diagMode == i ? MF_CHECKED : 0), CMD_DIAG_0 + i, kDiagNames[i]);
+    }
+    AppendMenuW(hMenu, MF_POPUP, reinterpret_cast<UINT_PTR>(hDiag), L"★ 診斷模式");
+
     wchar_t textOpLabel[64];
     if (app.cfg.textOpacityPct >= 100) {
         std::swprintf(textOpLabel, std::size(textOpLabel), L"%ls", L"选字/输入时透明度 (已关闭)");
@@ -377,6 +395,33 @@ void showTrayMenu(AppState& app) {
     TrackPopupMenu(hMenu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, app.inputHwnd, nullptr);
     PostMessageW(app.inputHwnd, WM_NULL, 0, 0);
     DestroyMenu(hMenu);
+}
+
+void writeDiag(const AppState& app) {
+    std::wstring path = app.configPath.substr(0, app.configPath.find_last_of(L"\\/") + 1) + L"diag.csv";
+    FILE* f = nullptr;
+#ifdef _MSC_VER
+    _wfopen_s(&f, path.c_str(), L"w");
+#else
+    f = _wfopen(path.c_str(), L"w");
+#endif
+    if (!f) return;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm);
+    std::fprintf(f, "# %lux%lu@%luHz fpsCap=%d size=%d buf=%d\n", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency,
+                 app.cfg.fpsCap, app.cfg.sizePreset, app.bufW);
+    std::fprintf(f, "t,mode,interval,pump,guard,render,present,zorder,tip,late,zact,taskbarTop,curX,curY,petY,msgs\n");
+    for (const DiagRow& r : app.diag) {
+        std::fprintf(f, "%.1f,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d\n", r.t, r.mode, r.interval, r.pump,
+                     r.guard, r.render, r.present, r.zorder, r.tip, r.late, r.zact, r.taskbarTop, r.curX, r.curY, r.petY, r.msgs);
+    }
+    std::fclose(f);
+}
+
+void setDiagMode(AppState& app, int mode) {
+    app.diagMode = mode;
+    app.renderer.diagThreads(mode == 2 || mode == 4 ? 12 : 4, mode == 3);
 }
 
 LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -424,6 +469,10 @@ LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_COMMAND: {
             bool changed = false;
+            if (LOWORD(wp) >= CMD_DIAG_0 && LOWORD(wp) < CMD_DIAG_0 + std::size(kDiagNames)) {
+                setDiagMode(app, LOWORD(wp) - CMD_DIAG_0);
+                return 0;
+            }
             switch (LOWORD(wp)) {
                 case CMD_SIZE_S: app.cfg.sizePreset = 0; changed = true; break;
                 case CMD_SIZE_M: app.cfg.sizePreset = 1; changed = true; break;
@@ -704,9 +753,19 @@ int main(int argc, char** argv) {
     HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/,
                                                TIMER_ALL_ACCESS);
 
+    using DiagClock = std::chrono::steady_clock;
+    auto msSince = [](DiagClock::time_point a, DiagClock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
+    const auto diagStart = DiagClock::now();
+    app.diag.reserve(1 << 18);
+    HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
+    float lateMs = 0.0f;
+
     MSG msg{};
     while (app.running) {
+        const auto pump0 = DiagClock::now();
+        int msgs = 0;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            ++msgs;
             if (msg.message == WM_QUIT) {
                 app.running = false;
                 break;
@@ -728,6 +787,7 @@ int main(int argc, char** argv) {
             lastGuardCheck = frameStart;
         }
 
+        const auto dGuard = DiagClock::now();
         bool hideNow = app.cfg.paused || scene.shouldSilence;
         if (hideNow) {
             if (app.overlayShown) {
@@ -794,6 +854,7 @@ int main(int argc, char** argv) {
 
         auto r0 = std::chrono::steady_clock::now();
         app.renderer.render(app.controller.currentPose, ro, app.dibBits, false);
+        if (app.diagMode == 4) app.renderer.diagBurn(12, 4.5);
         auto r1 = std::chrono::steady_clock::now();
         renderMsSum += std::chrono::duration<double, std::milli>(r1 - r0).count();
         ++fpsFrames;
@@ -816,6 +877,8 @@ int main(int argc, char** argv) {
             UpdateLayeredWindow(app.overlayHwnd, nullptr, &ptDst, &szWnd, app.memDC, &ptSrc, 0, &bf, ULW_ALPHA);
         }
 
+        const auto dPresent = DiagClock::now();
+        int zact = 0;
         bool justShown = false;
         if (!app.overlayShown) {
             // Submit first per-pixel alpha frame BEFORE ShowWindow so DWM never flashes an opaque black surface!
@@ -827,10 +890,11 @@ int main(int argc, char** argv) {
         // Smart Z-order sync (~30 Hz or immediately on show):
         // yields strictly BELOW tray overflow popups, tooltips, context menus & IME bars!
         if (justShown || std::chrono::duration<double, std::milli>(frameStart - lastTopmostCheck).count() >= 33.0) {
-            shu::GameGuard::syncOverlayZOrder(app.overlayHwnd, justShown);
+            if (app.diagMode != 5 || justShown) zact = shu::GameGuard::syncOverlayZOrder(app.overlayHwnd, justShown);
             lastTopmostCheck = frameStart;
         }
 
+        const auto dZ = DiagClock::now();
         // Update tray tooltip live FPS every 1.5s
         double elapsedFpsMs = std::chrono::duration<double, std::milli>(frameStart - lastFpsReport).count();
         if (elapsedFpsMs >= 1500.0 && fpsFrames > 0) {
@@ -846,14 +910,26 @@ int main(int argc, char** argv) {
             lastFpsReport = frameStart;
         }
 
+        {
+            RECT tr{};
+            if (taskbar) GetWindowRect(taskbar, &tr);
+            const auto dTip = DiagClock::now();
+            if (app.diag.size() < app.diag.capacity()) {
+                app.diag.push_back({msSince(diagStart, frameStart), dt * 1000.0f, msSince(pump0, frameStart), msSince(frameStart, dGuard),
+                                    msSince(r0, r1), msSince(r1, dPresent), msSince(dPresent, dZ), msSince(dZ, dTip), lateMs,
+                                    app.diagMode, zact, static_cast<int>(tr.top), static_cast<int>(cur.x), static_cast<int>(cur.y),
+                                    static_cast<int>(app.controller.posY), msgs});
+            }
+        }
+
         // Precision frame pacing (1ms Sleep for bulk wait + tight yield for final ~1.2ms)
         int targetFps = app.controller.recommendedFps(app.cfg.fpsCap);
         auto targetEnd = frameStart + std::chrono::microseconds(static_cast<int64_t>(1000000.0 / targetFps));
         for (;;) {
             auto curT = std::chrono::steady_clock::now();
-            if (curT >= targetEnd) break;
+            if (curT >= targetEnd) { lateMs = msSince(targetEnd, curT); break; }
             auto remUs = std::chrono::duration_cast<std::chrono::microseconds>(targetEnd - curT).count();
-            if (frameTimer && remUs > 700) {
+            if (frameTimer && remUs > 700 && app.diagMode != 1 && app.diagMode != 4) {
                 LARGE_INTEGER due{};
                 due.QuadPart = -static_cast<LONGLONG>(remUs - 400) * 10; // relative, 100 ns units
                 if (SetWaitableTimer(frameTimer, &due, 0, nullptr, nullptr, FALSE)) {
@@ -871,6 +947,7 @@ int main(int argc, char** argv) {
     }
 
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
+    writeDiag(app);
     if (app.trayIcon) DestroyIcon(app.trayIcon);
     if (app.overlayHwnd) DestroyWindow(app.overlayHwnd);
     if (app.inputHwnd) DestroyWindow(app.inputHwnd);

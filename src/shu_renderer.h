@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
+#include <chrono>
 #include <immintrin.h>
 #include <mutex>
 #include <thread>
@@ -71,6 +73,8 @@ public:
     MiniPool(const MiniPool&) = delete;
     MiniPool& operator=(const MiniPool&) = delete;
 
+    bool pureSpin = false;  // DIAG
+
     void parallelRows(int y0, int y1, int chunkRows, const std::function<void(int, int)>& fn) {
         int rows = y1 - y0 + 1;
         if (rows <= 0) return;
@@ -95,7 +99,7 @@ public:
         while (runOne()) {}
         // At most one in-flight chunk per worker is left here.
         for (int spins = 0; pending_.load(std::memory_order_acquire) > 0; ++spins) {
-            if (spins < 2000) _mm_pause(); else std::this_thread::yield();
+            if (spins < 2000 || pureSpin) _mm_pause(); else std::this_thread::yield();
         }
     }
 
@@ -189,6 +193,19 @@ public:
     static constexpr Color3 COL_OUTLINE     = Color3::fromHex(0x232020);
     static constexpr Color3 COL_STICKER     = Color3::fromHex(0xF6F6F3);
 
+    // DIAG: rebuild the pool with another thread count / wait style
+    void diagThreads(int n, bool pureSpin) {
+        pool_ = std::make_unique<MiniPool>(n);
+        pool_->pureSpin = pureSpin;
+    }
+    // DIAG: keep `n` threads busy for `ms` each, like the original renderer did
+    void diagBurn(int n, double ms) {
+        pool_->parallelRows(0, n - 1, 1, [ms](int, int) {
+            auto end = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(ms);
+            while (std::chrono::steady_clock::now() < end) _mm_pause();
+        });
+    }
+
     void render(const ShuPose& pose, const RenderOpts& opts, uint8_t* outPixels, bool outRGBA = false) {
         const int W = opts.width;
         const int H = opts.height;
@@ -260,7 +277,7 @@ public:
             if (n) run(n, qx, qy, qb);
         };
 
-        pool_.parallelRows(cy0, cy1, 4, [&](int r0, int r1) {
+        pool_->parallelRows(cy0, cy1, 4, [&](int r0, int r1) {
             forBlocks8(r0, r1,
                 [&](int, int, float cx, float cy) {
                     float dx = cx - allSphereCam_.x, dy = cy - allSphereCam_.y;
@@ -278,14 +295,14 @@ public:
             }
         }
 
-        pool_.parallelRows(cy0, cy1, 4, [&](int r0, int r1) {
+        pool_->parallelRows(cy0, cy1, 4, [&](int r0, int r1) {
             forBlocks8(r0, r1,
                 [&](int bx, int by, float, float) { return blocks_[by * cw + bx].active; },
                 [&](int n, const float* qx, const float* qy, Block* const* qb) { boundBlocks8(n, qx, qy, reachWorld, qb); });
         });
 
         // 2. Full-resolution primary raymarch pass: two coherent 4x2 packets per block
-        pool_.parallelRows(cy0, cy1, 2, [&](int r0, int r1) {
+        pool_->parallelRows(cy0, cy1, 2, [&](int r0, int r1) {
             for (int by = r0; by <= r1; ++by) {
                 for (int bx = cx0; bx <= cx1; ++bx) {
                     const Block& b = blocks_[by * cw + bx];
@@ -346,7 +363,7 @@ public:
             std::memcpy(colSnap_.data() + copyStart, colBuf_.data() + copyStart, copyCount * sizeof(Color3));
         }
 
-        pool_.parallelRows(sy0, sy1, 8, [&](int r0, int r1) {
+        pool_->parallelRows(sy0, sy1, 8, [&](int r0, int r1) {
             // Perimeter pixels are traced two at a time (2 x 4 subsamples = one 8-ray packet)
             float qx[8] = {}, qy[8] = {}, qz0[8] = {}, qz1[8] = {};
             uint32_t qParts = 0;
@@ -507,7 +524,7 @@ public:
         int cyMin = hasFgFx ? 0 : std::max(0, y0);
         int cyMax = std::min(H - 1, std::max(y1, static_cast<int>(std::ceil(centerY_ + 0.42f * pxPerUnit_))));
 
-        pool_.parallelRows(cyMin, cyMax, 16, [&](int r0, int r1) {
+        pool_->parallelRows(cyMin, cyMax, 16, [&](int r0, int r1) {
             for (int py = r0; py <= r1; ++py) {
                 float cy = (centerY_ - (py + 0.5f)) * invPxPerUnit_;
                 for (int px = cxMin; px <= cxMax; ++px) {
@@ -628,7 +645,7 @@ private:
         float   aux      = 0.0f;
     };
 
-    MiniPool pool_{4};
+    std::unique_ptr<MiniPool> pool_ = std::make_unique<MiniPool>(4);
 
     float pxPerUnit_ = 72.0f;
     float invPxPerUnit_ = 1.0f / 72.0f;
