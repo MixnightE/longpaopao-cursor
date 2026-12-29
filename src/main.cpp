@@ -30,12 +30,14 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "shu_renderer.h"
 #include "shu_controller.h"
 #include "game_guard.h"
+#include "shell_worker.h"
 #ifndef SHUBEAN_DESKTOP_ONLY
 #include "png_writer.h"
 #endif
@@ -133,7 +135,7 @@ struct AppState {
     RawMouseAccum      mouse;
     shu::ShuRenderer   renderer;
     shu::ShuController controller;
-    shu::GameGuard     guard;
+    std::unique_ptr<shu::ShellWorker> shell; // everything that has to wait for Explorer
 
     float curAlpha     = 1.0f;
     bool  overlayShown = false;
@@ -387,6 +389,7 @@ LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (app.wmTaskbarCreated != 0 && msg == app.wmTaskbarCreated) {
         app.trayRegistered = false;
         app.trayRetryStep = 0;
+        if (app.shell) app.shell->takeTrayFailure(); // stale: it was about the previous Explorer
         ensureTrayIcon(app, std::chrono::steady_clock::now(), true);
         return 0;
     }
@@ -444,7 +447,11 @@ LRESULT CALLBACK inputWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case CMD_SPEED_TURBO:  app.cfg.speedMode = 1; changed = true; break;
 
                 case CMD_STICKER:      app.cfg.stickerBorder = !app.cfg.stickerBorder; changed = true; break;
-                case CMD_GAME_SILENCE: app.cfg.gameSilence   = !app.cfg.gameSilence;   changed = true; break;
+                case CMD_GAME_SILENCE:
+                    app.cfg.gameSilence = !app.cfg.gameSilence;
+                    if (app.shell) app.shell->setGameSilence(app.cfg.gameSilence);
+                    changed = true;
+                    break;
                 case CMD_HIDE_CAPTURE:
                     app.cfg.hideInCapture = !app.cfg.hideInCapture;
                     applyCaptureAffinity(app);
@@ -693,12 +700,11 @@ int main(int argc, char** argv) {
     app.controller.reset(static_cast<float>(initPt.x), static_cast<float>(initPt.y));
 
     auto lastTime = std::chrono::steady_clock::now();
-    auto lastGuardCheck = lastTime;
     auto lastTopmostCheck = lastTime;
     auto lastFpsReport = lastTime;
     int  fpsFrames = 0;
     double renderMsSum = 0.0;
-    shu::SceneState scene{};
+    app.shell = std::make_unique<shu::ShellWorker>(app.overlayHwnd, app.cfg.gameSilence);
 
     // High-resolution waitable timer (Win10 1803+): replaces the ~2 ms busy-wait at the end of each frame
     HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/,
@@ -723,12 +729,7 @@ int main(int argc, char** argv) {
         // Retry tray registration even while paused or game-silenced!
         ensureTrayIcon(app, frameStart, false);
 
-        if (std::chrono::duration<double, std::milli>(frameStart - lastGuardCheck).count() >= 100.0) {
-            scene = app.guard.probe(app.overlayHwnd, app.cfg.gameSilence);
-            lastGuardCheck = frameStart;
-        }
-
-        bool hideNow = app.cfg.paused || scene.shouldSilence;
+        bool hideNow = app.cfg.paused || app.shell->shouldSilence();
         if (hideNow) {
             if (app.overlayShown) {
                 ShowWindow(app.overlayHwnd, SW_HIDE);
@@ -759,7 +760,7 @@ int main(int argc, char** argv) {
 
         // Adjustable percentage translucency when hovering text input (IDC_IBEAM)
         float targetAlpha = 1.0f;
-        if (app.cfg.textOpacityPct < 100 && scene.isTextCursor) {
+        if (app.cfg.textOpacityPct < 100 && app.shell->isTextCursor()) {
             float pct = static_cast<float>(app.cfg.textOpacityPct) / 100.0f;
             targetAlpha = in.leftDown ? std::max(0.12f, pct * 0.65f) : pct;
         }
@@ -837,7 +838,8 @@ int main(int argc, char** argv) {
             double realFps = fpsFrames * 1000.0 / elapsedFpsMs;
             double avgRender = renderMsSum / fpsFrames;
             std::swprintf(app.nid.szTip, std::size(app.nid.szTip), L"龙泡泡 (黍泡泡) · %.0f FPS · %.1fms", realFps, avgRender);
-            if (app.trayRegistered && !Shell_NotifyIconW(NIM_MODIFY, &app.nid)) {
+            if (app.trayRegistered) app.shell->updateTray(app.nid);
+            if (app.shell->takeTrayFailure()) {
                 app.trayRegistered = false;
                 app.trayRetryStep = 0;
             }
@@ -870,6 +872,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    app.shell.reset();
     Shell_NotifyIconW(NIM_DELETE, &app.nid);
     if (app.trayIcon) DestroyIcon(app.trayIcon);
     if (app.overlayHwnd) DestroyWindow(app.overlayHwnd);
